@@ -166,6 +166,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
                 KeyboardTheme.THEME_DARK
             }
             KeyboardTheme.setTheme(this, themeKey)
+            TestImageIME.instance?.applyTheme()
             TestLog.i(MODULE, "切换键盘主题: $themeKey")
             updatePreviewTheme()
         }

@@ -23,6 +23,7 @@ import com.suzu.test.ime.diag.DebugSendTestConfig
 import com.suzu.test.ime.diag.EditorInfoDumper
 import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.ime.sender.ImageSender
+import com.suzu.test.ime.theme.KeyboardNavigationBar
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.theme.KeyboardWallpaper
 import com.suzu.test.ime.theme.ThemeApplier
@@ -112,6 +113,8 @@ class TestImageIME : InputMethodService() {
 
     override fun onCreate() {
         super.onCreate()
+        window?.window?.let { KeyboardNavigationBar.prepare(it) }
+        applyNavigationBar(KeyboardTheme.current(this))
         instance = this
         TestLog.init(applicationContext)
         dataSource = KeyboardDataSource(this)
@@ -133,11 +136,20 @@ class TestImageIME : InputMethodService() {
         tabBar = null
         val viewBinding = ViewImeKeyboardBinding.inflate(layoutInflater)
         binding = viewBinding
+        KeyboardNavigationBar.keepControlsAboveNavigation(viewBinding.root)
+        viewBinding.root.addOnLayoutChangeListener { _, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            if (binding === viewBinding && wallpaper != null &&
+                (right - left != oldRight - oldLeft || bottom - top != oldBottom - oldTop)) {
+                applyNavigationBar(KeyboardTheme.current(this))
+            }
+        }
         wallpaperJob?.cancel()
         wallpaperJob = serviceScope.launch {
             KeyboardWallpaper.frames(this@TestImageIME).collect { frame ->
                 wallpaper = frame
-                ThemeApplier.applyWallpaper(viewBinding, KeyboardTheme.current(this@TestImageIME), frame)
+                val theme = KeyboardTheme.current(this@TestImageIME)
+                ThemeApplier.applyWallpaper(viewBinding, theme, frame)
+                applyNavigationBar(theme)
                 categoryPagerAdapter?.setWallpaperVisible(frame != null)
             }
         }
@@ -360,6 +372,7 @@ class TestImageIME : InputMethodService() {
 
     override fun onWindowShown() {
         super.onWindowShown()
+        applyNavigationBar(KeyboardTheme.current(this))
         imeWindowVisible = true
         isImeShowing = true
         if (TestAccessibilityService.instance?.isImeSwitchPending() != true) {
@@ -499,8 +512,9 @@ class TestImageIME : InputMethodService() {
         }
     }
 
-    private fun applyTheme() {
+    internal fun applyTheme() {
         val theme = KeyboardTheme.current(this)
+        applyNavigationBar(theme)
         binding?.let { b ->
             ThemeApplier.applyTo(b, theme, wallpaper)
             tabBar?.refreshTheme()
@@ -508,6 +522,11 @@ class TestImageIME : InputMethodService() {
             categoryPagerAdapter?.notifyThemeChanged()
             TestLog.i(MODULE, "应用键盘主题配置: isDark=${theme.isDark}")
         }
+    }
+
+    private fun applyNavigationBar(theme: KeyboardTheme) {
+        val root = binding?.root
+        window?.window?.let { KeyboardNavigationBar.apply(it, theme, wallpaper, root?.width ?: 0, root?.height ?: 0) }
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {

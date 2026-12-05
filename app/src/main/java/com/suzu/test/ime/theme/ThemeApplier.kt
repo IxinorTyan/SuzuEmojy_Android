@@ -30,7 +30,7 @@ object ThemeApplier {
 
     fun applyWallpaper(binding: ViewImeKeyboardBinding, theme: KeyboardTheme, wallpaper: KeyboardWallpaper.Frame?) {
         if (wallpaper == null) {
-            binding.root.setBackgroundColor(theme.rootBg)
+            binding.root.setBackgroundColor(theme.gridBg)
             binding.llTabHeaderBar.setBackgroundColor(theme.tabBarBg)
             binding.flGridContainer.setBackgroundColor(theme.gridBg)
         } else {
