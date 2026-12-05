@@ -26,25 +26,58 @@ internal class WallpaperDrawable(
     private val destination = RectF()
     private val viewport = RectF()
     private var layerAlpha = 255
+    private var drawingTop = 0
+
+    fun setDrawingTop(top: Int) {
+        if (drawingTop == top) return
+        drawingTop = top
+        onBoundsChange(bounds)
+        invalidateSelf()
+    }
 
     override fun onBoundsChange(bounds: Rect) {
         viewport.set(bounds)
+        viewport.top = maxOf(viewport.top, drawingTop.toFloat())
+        if (viewport.isEmpty) return
         val bitmap = frame.bitmap
-        val scale = maxOf(bounds.width().toFloat() / bitmap.width, bounds.height().toFloat() / bitmap.height)
+        val scale = maxOf(viewport.width() / bitmap.width, viewport.height() / bitmap.height)
         val halfWidth = bitmap.width * scale / 2
         val halfHeight = bitmap.height * scale / 2
-        val centerX = bounds.exactCenterX()
-        val centerY = bounds.exactCenterY()
+        val centerX = viewport.centerX()
+        val centerY = viewport.centerY()
         destination.set(centerX - halfWidth, centerY - halfHeight, centerX + halfWidth, centerY + halfHeight)
     }
 
     override fun draw(canvas: Canvas) {
+        if (viewport.isEmpty) return
         val save = if (layerAlpha == 255) canvas.save() else canvas.saveLayerAlpha(viewport, layerAlpha)
-        canvas.clipRect(bounds)
+        canvas.clipRect(viewport)
         canvas.drawRect(viewport, basePaint)
         canvas.drawBitmap(frame.bitmap, null, destination, bitmapPaint)
         if (veil.alpha != 0) canvas.drawRect(viewport, veil)
         canvas.restoreToCount(save)
+    }
+
+    fun sampleRow(screenY: Float): Int {
+        if (viewport.isEmpty) return basePaint.color
+        val bitmap = frame.bitmap
+        val y = ((screenY - destination.top) / destination.height() * bitmap.height)
+            .toInt().coerceIn(0, bitmap.height - 1)
+        var red = 0
+        var green = 0
+        var blue = 0
+        repeat(16) { index ->
+            val screenX = viewport.left + viewport.width() * (index + .5f) / 16
+            val x = ((screenX - destination.left) / destination.width() * bitmap.width)
+                .toInt().coerceIn(0, bitmap.width - 1)
+            val pixel = ColorUtils.compositeColors(
+                veil.color, ColorUtils.compositeColors(bitmap.getPixel(x, y), basePaint.color)
+            )
+            red += Color.red(pixel)
+            green += Color.green(pixel)
+            blue += Color.blue(pixel)
+        }
+        return Color.rgb(red / 16, green / 16, blue / 16)
     }
 
     override fun setAlpha(alpha: Int) {
@@ -58,5 +91,5 @@ internal class WallpaperDrawable(
     }
 
     @Deprecated("Deprecated by Android")
-    override fun getOpacity(): Int = if (layerAlpha == 255) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT
+    override fun getOpacity(): Int = if (layerAlpha == 255 && drawingTop == 0) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT
 }

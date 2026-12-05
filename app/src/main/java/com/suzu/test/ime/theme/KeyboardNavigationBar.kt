@@ -10,11 +10,22 @@ import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.doOnAttach
+import androidx.core.view.doOnDetach
 import androidx.core.view.updatePadding
-import kotlin.math.abs
+import android.view.ViewTreeObserver
 
-internal object KeyboardNavigationBar {
-    fun prepare(window: Window) {
+internal class KeyboardNavigationBar(private val window: Window) {
+    private val decor = window.decorView
+    private val originalBackground = decor.background
+    private val insetsController = WindowCompat.getInsetsController(window, decor)
+    private val rootLocation = IntArray(2)
+    private val decorLocation = IntArray(2)
+    private var root: View? = null
+    private var baseColor = Color.BLACK
+    private var wallpaperFrame: KeyboardWallpaper.Frame? = null
+    private var wallpaperDrawable: WallpaperDrawable? = null
+
+    init {
         window.clearFlags(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION)
         window.addFlags(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
@@ -25,7 +36,8 @@ internal object KeyboardNavigationBar {
         }
     }
 
-    fun keepControlsAboveNavigation(root: View) {
+    fun bind(root: View) {
+        this.root = root
         val padding = root.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             // The IME decor already fits the navigation bar on standard layouts.
@@ -36,38 +48,53 @@ internal object KeyboardNavigationBar {
             view.updatePadding(bottom = padding + bottom)
             insets
         }
-        root.doOnAttach { ViewCompat.requestApplyInsets(it) }
-    }
-
-    fun apply(window: Window, theme: KeyboardTheme, wallpaper: KeyboardWallpaper.Frame?, width: Int, height: Int) {
-        val color = if (wallpaper == null || width == 0 || height == 0) theme.gridBg
-            else wallpaperBottomColor(wallpaper, theme.gridBg, width, height)
-        window.navigationBarColor = color
-        WindowCompat.getInsetsController(window, window.decorView).isAppearanceLightNavigationBars =
-            ColorUtils.calculateContrast(Color.BLACK, color) > ColorUtils.calculateContrast(Color.WHITE, color)
-    }
-
-    private fun wallpaperBottomColor(frame: KeyboardWallpaper.Frame, baseColor: Int, width: Int, height: Int): Int {
-        val bitmap = frame.bitmap
-        // Match the bottom edge of the same center crop used by WallpaperDrawable.
-        val scale = maxOf(width.toFloat() / bitmap.width, height.toFloat() / bitmap.height)
-        val y = ((bitmap.height + height / scale) / 2 - .5f).toInt().coerceIn(0, bitmap.height - 1)
-        val start = (bitmap.width - width / scale) / 2
-        val sampleWidth = width / scale / 16
-        val brightness = ColorUtils.setAlphaComponent(
-            if (frame.brightness < 0) Color.BLACK else Color.WHITE,
-            abs(frame.brightness) * 255 / KeyboardWallpaper.MAX_BRIGHTNESS
-        )
-        var red = 0
-        var green = 0
-        var blue = 0
-        repeat(16) { index ->
-            val x = (start + (index + .5f) * sampleWidth).toInt().coerceIn(0, bitmap.width - 1)
-            val pixel = ColorUtils.compositeColors(brightness, ColorUtils.compositeColors(bitmap.getPixel(x, y), baseColor))
-            red += Color.red(pixel)
-            green += Color.green(pixel)
-            blue += Color.blue(pixel)
+        root.doOnAttach {
+            val observer = root.viewTreeObserver
+            val onLayout = ViewTreeObserver.OnGlobalLayoutListener {
+                if (this.root === root) layoutWallpaper()
+            }
+            observer.addOnGlobalLayoutListener(onLayout)
+            root.doOnDetach {
+                if (observer.isAlive) observer.removeOnGlobalLayoutListener(onLayout)
+            }
+            ViewCompat.requestApplyInsets(root)
         }
-        return Color.rgb(red / 16, green / 16, blue / 16)
+    }
+
+    fun apply(theme: KeyboardTheme, wallpaper: KeyboardWallpaper.Frame?) {
+        if (baseColor != theme.gridBg || wallpaperFrame != wallpaper) {
+            val drawable = wallpaper?.let { WallpaperDrawable(it, theme.gridBg) }
+            if (drawable != null || wallpaperDrawable != null) {
+                // Paint one image in the IME window itself, including the strip
+                // that the decor reserves for Android's navigation controls.
+                window.setBackgroundDrawable(drawable ?: originalBackground)
+            }
+            baseColor = theme.gridBg
+            wallpaperFrame = wallpaper
+            wallpaperDrawable = drawable
+        }
+        window.navigationBarColor = if (wallpaperDrawable == null) baseColor else Color.TRANSPARENT
+        layoutWallpaper()
+    }
+
+    private fun layoutWallpaper() {
+        val drawable = wallpaperDrawable
+        val keyboard = root
+        val iconBackground = if (drawable != null && keyboard?.isLaidOut == true) {
+            keyboard.getLocationInWindow(rootLocation)
+            decor.getLocationInWindow(decorLocation)
+            drawable.setDrawingTop(rootLocation[1] - decorLocation[1])
+            drawable.setBounds(0, 0, decor.width, decor.height)
+            val navHeight = ViewCompat.getRootWindowInsets(decor)
+                ?.getInsets(WindowInsetsCompat.Type.navigationBars())?.bottom ?: 0
+            drawable.sampleRow(decor.height - (navHeight / 2f).coerceAtLeast(.5f))
+        } else {
+            baseColor
+        }
+        val darkIcons = ColorUtils.calculateContrast(Color.BLACK, iconBackground) >
+            ColorUtils.calculateContrast(Color.WHITE, iconBackground)
+        if (insetsController.isAppearanceLightNavigationBars != darkIcons) {
+            insetsController.isAppearanceLightNavigationBars = darkIcons
+        }
     }
 }

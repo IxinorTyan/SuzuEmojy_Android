@@ -34,7 +34,7 @@ object ThemeApplier {
             binding.llTabHeaderBar.setBackgroundColor(theme.tabBarBg)
             binding.flGridContainer.setBackgroundColor(theme.gridBg)
         } else {
-            binding.root.background = WallpaperDrawable(wallpaper, theme.gridBg)
+            binding.root.background = null
             // Keep the controls legible without hiding the image behind the category bar.
             binding.llTabHeaderBar.setBackgroundColor(ColorUtils.setAlphaComponent(theme.tabBarBg, 200))
             binding.flGridContainer.setBackgroundColor(Color.TRANSPARENT)
