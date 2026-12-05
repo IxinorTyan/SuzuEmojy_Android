@@ -1,15 +1,16 @@
 package com.suzu.test.resource
 
-import android.graphics.BitmapFactory
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.suzu.test.db.SuzuDatabase
-import com.suzu.test.resource.clean.CleanResult
+import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
+import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.FileOutputStream
@@ -32,13 +33,13 @@ internal class LibraryRefurbish(
 
     // One runner per app process. Decode outside Room; each row and its progress commit together.
     suspend fun run(database: SuzuDatabase, afterCommit: suspend (Long) -> Unit = {}) = withContext(Dispatchers.IO) {
-        suspend fun <T> transaction(block: (SupportSQLiteDatabase) -> T): T =
+        suspend fun <T> transaction(block: suspend (SupportSQLiteDatabase) -> T): T =
             database.withTransaction { block(database.openHelper.writableDatabase) }
 
         val initial = transaction { db ->
-            val previous = readState(db)
-            archivePreviousRun(db, previous)
-            if (previous == DONE || previous?.startsWith("[") == true) return@transaction null
+            val previous = readState(db, RECEIPT)
+            archivePreviousRun(db)
+            if (previous == DONE) return@transaction null
 
             // A stopped process can leave an output file before its SQLite commit.
             resources.listFiles { file -> file.isFile && file.name.matches(STAGED_NAME) }?.forEach { file ->
@@ -72,20 +73,16 @@ internal class LibraryRefurbish(
                 return@withContext
             }
             for (row in batch) {
+                ensureActive()
                 val next = scan.copy(last = row.id)
                 val oldFile = File(resources, row.name)
-                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                BitmapFactory.decodeFile(oldFile.absolutePath, bounds)
-                val clean = if (maxOf(bounds.outWidth, bounds.outHeight) <= ResourceCleaner.MAX_SIDE ||
-                    oldFile.length() > Runtime.getRuntime().maxMemory() / 8) null else {
-                    val bytes = try { oldFile.readBytes() } catch (_: FileNotFoundException) { null }
-                    bytes?.let { prepare(it) }
-                }
+                val clean = try { ResourceCleaner.normalizeOversized(oldFile) }
+                    catch (_: FileNotFoundException) { null }
                 val key = clean?.let { "p:${it.md5}" }
                 val newName = "$PREFIX${row.id}.png"
                 val temp = File(staging, newName)
                 val replaced = try {
-                    val md5 = if (clean != null && key != null && transaction { canReplace(it, row, key) }) {
+                    val md5 = if (clean != null && transaction { matchingRow(database, row) } != null) {
                         if (availableBytes() < clean.pngBytes.size.toLong() + SPACE_RESERVE)
                             throw IOException("空间不足，保留原图并暂停清洗")
                         check(staging.isDirectory || staging.mkdirs())
@@ -93,12 +90,19 @@ internal class LibraryRefurbish(
                         ResourceHasher.fileMd5(clean.pngBytes)
                     } else null
                     transaction { db ->
-                        val replace = if (md5 != null && key != null && clean != null && canReplace(db, row, key)) {
+                        val current = if (md5 != null) matchingRow(database, row) else null
+                        val replace = if (current != null && md5 != null && key != null) {
+                            // Android's v1 history stores only a revision token, not the synced keys.
+                            // Keep the old asset for the wire while using the resized file locally.
+                            val keepKey = key != row.key && (
+                                db.exists("SELECT 1 FROM lan_sync_state WHERE `key` LIKE 'revision:%'") ||
+                                    db.exists("SELECT 1 FROM resources WHERE sync_key = ?", arrayOf(key)))
                             Files.move(temp.toPath(), File(resources, newName).toPath(), StandardCopyOption.ATOMIC_MOVE)
                             db.execSQL("""UPDATE resources SET filename = ?, format = 'PNG', is_animated = 0, sync_key = ?,
                                 pixel_md5 = ?, file_md5 = ?, width = ?, height = ?, byte_size = ? WHERE id = ?""", arrayOf(
-                                newName, key, clean.md5, md5, clean.width, clean.height, clean.pngBytes.size.toLong(), row.id))
-                            writeState(db, ORIGINAL + row.id, row.name)
+                                newName, if (keepKey) row.key else key, clean.md5, md5, clean.width, clean.height, clean.pngBytes.size.toLong(), row.id))
+                            if (keepKey) writeState(db, WireOriginals.PREFIX + row.id, WireOriginals.encode(current))
+                            else writeState(db, ORIGINAL + row.id, row.name)
                             true
                         } else false
                         writeState(db, RECEIPT, next.state())
@@ -111,20 +115,10 @@ internal class LibraryRefurbish(
         }
     }
 
-    private fun canReplace(db: SupportSQLiteDatabase, row: Row, key: String): Boolean =
-        db.exists("SELECT 1 FROM resources WHERE id = ? AND filename = ? AND sync_key = ?", arrayOf(row.id, row.name, row.key)) &&
-            (key == row.key || (!db.exists("SELECT 1 FROM lan_sync_state WHERE `key` LIKE 'revision:%'") &&
-                !db.exists("SELECT 1 FROM resources WHERE sync_key = ?", arrayOf(key))))
+    private suspend fun matchingRow(database: SuzuDatabase, row: Row): ResourceEntity? =
+        database.resourceDao().getById(row.id)?.takeIf { it.filename == row.name && it.syncKey == row.key }
 
-    private fun prepare(bytes: ByteArray): CleanResult.StaticImage? {
-        if ((ResourceHasher.isGif(bytes) && !ResourceCleaner.isSingleFrameGif(bytes)) ||
-            ResourceCleaner.isAnimatedWebP(bytes) || ResourceCleaner.isAnimatedPng(bytes)) return null
-        return try {
-            ResourceCleaner.decodeStatic(bytes, normalize = true)?.use { if (it.wasScaled) it.encode() else null }
-        } catch (_: IllegalArgumentException) { null }
-    }
-
-    private fun archivePreviousRun(db: SupportSQLiteDatabase, previous: String?) {
+    private fun archivePreviousRun(db: SupportSQLiteDatabase) {
         val originals = File(backup, "original")
         fun archive(name: String) {
             if (db.exists("SELECT 1 FROM resources WHERE filename = ?", arrayOf(name))) return
@@ -143,15 +137,25 @@ internal class LibraryRefurbish(
             archive(name)
             db.execSQL("DELETE FROM lan_sync_state WHERE `key` = ?", arrayOf(key))
         }
-        if (previous?.startsWith("[") == true) {
-            val legacy = JSONArray(previous)
+        val retiredWire = db.query("""SELECT `key`, value FROM lan_sync_state WHERE `key` GLOB ?
+            AND NOT EXISTS (SELECT 1 FROM resources WHERE `key` = ? || resources.id)""",
+            arrayOf(WireOriginals.PREFIX + "*", WireOriginals.PREFIX)).use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(0) to JSONObject(cursor.getString(1)).getString("name")) }
+        }
+        for ((key, name) in retiredWire) {
+            archive(name)
+            db.execSQL("DELETE FROM lan_sync_state WHERE `key` = ?", arrayOf(key))
+        }
+        val previousV1 = readState(db, OLD_RECEIPT)
+        if (previousV1?.startsWith("[") == true) {
+            val legacy = JSONArray(previousV1)
             for (i in 0 until legacy.length()) archive(legacy.getString(i))
-            writeState(db, RECEIPT, DONE)
+            writeState(db, OLD_RECEIPT, DONE)
         }
     }
 
-    private fun readState(db: SupportSQLiteDatabase): String? =
-        db.query("SELECT value FROM lan_sync_state WHERE `key` = ?", arrayOf<Any>(RECEIPT)).use {
+    private fun readState(db: SupportSQLiteDatabase, key: String): String? =
+        db.query("SELECT value FROM lan_sync_state WHERE `key` = ?", arrayOf<Any>(key)).use {
             if (it.moveToFirst()) it.getString(0) else null
         }
 
@@ -163,11 +167,12 @@ internal class LibraryRefurbish(
         query(sql, args).use { it.moveToFirst() }
 
     private companion object {
-        const val PREFIX = "refurbish-v1-"
-        const val RECEIPT = "android.library-refurbish.v1"
-        const val ORIGINAL = "$RECEIPT.original:"
+        const val PREFIX = "refurbish-v2-"
+        const val RECEIPT = "android.library-refurbish.v2"
+        const val OLD_RECEIPT = "android.library-refurbish.v1"
+        const val ORIGINAL = "$OLD_RECEIPT.original:"
         const val DONE = "done"
         const val SPACE_RESERVE = 16L * 1024 * 1024
-        val STAGED_NAME = Regex("""refurbish-v1-[0-9]+\.png""")
+        val STAGED_NAME = Regex("""refurbish-v[12]-[0-9]+\.png""")
     }
 }

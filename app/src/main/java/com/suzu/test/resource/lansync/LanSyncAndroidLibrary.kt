@@ -13,6 +13,7 @@ import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.ResourceImportService
+import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.importpkg.ReceivedPackageValidation
@@ -75,13 +76,15 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
         val links = relations.getAllRelationsForSync()
         val byResource = links.groupBy { it.resourceId }
         val resourceRows = resources.getAllResourcesOrderedList().associateBy { it.syncKey }
+        val originals = WireOriginals.read(db)
         val checked = resourceRows.values.toList().mapSyncFiles { resource ->
             val job = currentCoroutineContext()
             job.ensureActive()
-            val file = resourceFile(resource.filename)
+            val asset = WireOriginals.asset(resource, originals)
+            val file = resourceFile(asset.filename)
             try {
-                file.isFile && file.length() > 0 && file.length() == resource.byteSize &&
-                    file.inputStream().buffered().use { ResourceHasher.fileMd5(it, job::ensureActive) } == resource.fileMd5
+                file.isFile && file.length() > 0 && file.length() == asset.byteSize &&
+                    file.inputStream().buffered().use { ResourceHasher.fileMd5(it, job::ensureActive) } == asset.fileMd5
             } catch (_: IOException) { false }
         }
         val skipped = linkedSetOf<String>()

@@ -94,10 +94,13 @@ class ResourceImportService(
         return decoded.use {
             currentCoroutineContext().ensureActive()
             val key = "p:${it.md5}"
-            val existing = if (checkDuplicate) database.resourceDao().getBySyncKey(key) else null
+            val dao = database.resourceDao()
+            val existing = if (checkDuplicate) dao.getBySyncKey(key)
+                ?: if (local) dao.getResizedWithWireKey(WireOriginals.PREFIX, it.md5) else null
+            else null
             if (existing != null) {
                 if (local) require(it.matches(File(targetDir, existing.filename))) { "PNG identity collision" }
-                PreparedResource(key, null, bytes, local, existing)
+                PreparedResource(existing.syncKey, null, bytes, local, existing)
             } else {
                 // During migration (or when a paired library must keep a wire identity),
                 // the same source may still be stored at its original dimensions.
@@ -158,7 +161,8 @@ class ResourceImportService(
                     database.withTransaction {
                         val dao = database.resourceDao()
                         // Preparation may run ahead. Recheck identity under the write transaction.
-                        val existing = dao.getBySyncKey(prepared.syncKey)
+                        val existing = dao.getBySyncKey(prepared.syncKey) ?: content?.pixelMd5
+                            ?.takeIf { prepared.local }?.let { dao.getResizedWithWireKey(WireOriginals.PREFIX, it) }
                         if (existing == null && content == null) return@withTransaction null
                         if (prepared.local && existing != null) {
                             val verified = prepared.verified
@@ -176,7 +180,7 @@ class ResourceImportService(
                         val now = System.currentTimeMillis()
                         val imported = if (existing != null) {
                             if (recordDuplicateUse) dao.update(existing.copy(sortOrder = sortOrder, lastUsedAt = now, useCount = existing.useCount + 1))
-                            ImportResult(existing.id, existing.filename, true, prepared.syncKey, existing.id, existing.filename)
+                            ImportResult(existing.id, existing.filename, true, existing.syncKey, existing.id, existing.filename)
                         } else {
                             checkNotNull(content)
                             val filename = checkNotNull(stagedFile).name

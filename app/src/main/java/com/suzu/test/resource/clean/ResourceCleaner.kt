@@ -5,6 +5,8 @@ import android.graphics.BitmapFactory
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.hash.ResourceHasher
 import java.io.ByteArrayOutputStream
+import java.io.DataInputStream
+import java.io.EOFException
 import java.io.File
 import java.nio.ByteBuffer
 import kotlin.math.round
@@ -73,6 +75,34 @@ object ResourceCleaner {
     private fun scaledPng(bytes: ByteArray): ByteArray? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        return scaledPng(bounds) {
+            requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it)) { "Unable to resize image" }
+        }
+    }
+
+    internal fun normalizeOversized(file: File): CleanResult.StaticImage? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || maxOf(bounds.outWidth, bounds.outHeight) <= MAX_SIDE)
+            return null
+
+        val still = file.inputStream().buffered().use { stream ->
+            val input = DataInputStream(stream)
+            try {
+                when (bounds.outMimeType) {
+                    "image/gif" -> isSingleFrameGif(input)
+                    "image/png" -> !isAnimatedPng(input)
+                    "image/webp" -> !isAnimatedWebP(input)
+                    else -> true
+                }
+            } catch (_: EOFException) { false }
+        }
+        if (!still) return null
+        val png = scaledPng(bounds) { BitmapFactory.decodeFile(file.absolutePath, it) } ?: return null
+        return decodeStatic(png)?.use { CleanResult.StaticImage(png, it.width, it.height, it.md5) }
+    }
+
+    private fun scaledPng(bounds: BitmapFactory.Options, decode: (BitmapFactory.Options) -> Bitmap?): ByteArray? {
         val side = maxOf(bounds.outWidth, bounds.outHeight)
         if (side <= MAX_SIDE) return null
         val scale = MAX_SIDE.toDouble() / side
@@ -82,7 +112,7 @@ object ResourceCleaner {
         val options = BitmapFactory.Options().apply {
             inSampleSize = Integer.highestOneBit(side / (2 * MAX_SIDE)).coerceAtLeast(1)
         }
-        val source = requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)) { "Unable to resize image" }
+        val source = decode(options) ?: return null
         try {
             val scaled = Bitmap.createScaledBitmap(source, width, height, true)
             return try { encodePng(scaled) } finally { if (scaled !== source) scaled.recycle() }
@@ -96,49 +126,74 @@ object ResourceCleaner {
     }
 
     internal fun isSingleFrameGif(bytes: ByteArray): Boolean {
-        if (bytes.size < 13 || !ResourceHasher.isGif(bytes)) return false
-        var pos = 13
+        if (!ResourceHasher.isGif(bytes)) return false
+        return try { isSingleFrameGif(DataInputStream(bytes.inputStream())) } catch (_: EOFException) { false }
+    }
+
+    private fun isSingleFrameGif(input: DataInputStream): Boolean {
+        input.skipFully(10)
+        val flags = input.readUnsignedByte()
+        input.skipFully(2)
         var frames = 0
-        fun skip(size: Int): Boolean {
-            if (size > bytes.size - pos) return false
-            pos += size
-            return true
+        fun table(packed: Int) {
+            if (packed and 128 != 0) input.skipFully(3L * (2 shl (packed and 7)))
         }
-        fun table(flags: Int) = (flags and 128) == 0 || skip(3 * (2 shl (flags and 7)))
-        fun blocks(): Boolean {
-            while (pos < bytes.size) {
-                val size = bytes[pos++].toInt() and 255
-                if (size == 0) return true
-                if (!skip(size)) return false
+        fun blocks() {
+            while (true) {
+                val size = input.readUnsignedByte()
+                if (size == 0) return
+                input.skipFully(size.toLong())
             }
-            return false
         }
-        if (!table(bytes[10].toInt())) return false
-        while (pos < bytes.size) {
-            when (bytes[pos++].toInt()) {
+        table(flags)
+        while (true) {
+            when (input.readUnsignedByte()) {
                 0x3b -> return frames == 1
-                0x21 -> if (!skip(1) || !blocks()) return false
+                0x21 -> { input.skipFully(1); blocks() }
                 0x2c -> {
-                    if (++frames > 1 || !skip(9) || !table(bytes[pos - 1].toInt()) || !skip(1) || !blocks()) return false
+                    if (++frames > 1) return false
+                    input.skipFully(8)
+                    table(input.readUnsignedByte())
+                    input.skipFully(1)
+                    blocks()
                 }
                 else -> return false
             }
         }
-        return false
     }
 
     internal fun isAnimatedPng(bytes: ByteArray): Boolean {
         if (bytes.size < 8 || !bytes.copyOf(8).contentEquals(byteArrayOf(-119, 80, 78, 71, 13, 10, 26, 10))) return false
-        val input = ByteBuffer.wrap(bytes)
-        input.position(8)
-        while (input.remaining() >= 12) {
-            val size = input.int
-            val type = input.int
-            if (size < 0 || size > input.remaining() - 4 || type == 0x49444154) return false // IDAT
+        return try { isAnimatedPng(DataInputStream(bytes.inputStream())) } catch (_: EOFException) { false }
+    }
+
+    private fun isAnimatedPng(input: DataInputStream): Boolean {
+        input.skipFully(8)
+        while (true) {
+            val size = input.readInt()
+            val type = input.readInt()
+            if (size < 0 || type == 0x49444154 || type == 0x49454e44) return false // IDAT / IEND
+            input.skipFully(size.toLong() + 4)
             if (type == 0x6163544c && size == 8) return true // acTL
-            input.position(input.position() + size + 4)
         }
-        return false
+    }
+
+    private fun isAnimatedWebP(input: DataInputStream): Boolean {
+        input.skipFully(12)
+        if (input.readInt() != 0x56503858) return false // VP8X
+        input.skipFully(4)
+        return input.readUnsignedByte() and 2 != 0 // Animation flag
+    }
+
+    private fun DataInputStream.skipFully(bytes: Long) {
+        var left = bytes
+        while (left > 0L) {
+            val skipped = skip(left)
+            if (skipped == 0L) {
+                readUnsignedByte()
+                left--
+            } else left -= skipped
+        }
     }
 
     fun sanitizeStatic(bytes: ByteArray): CleanResult {

@@ -11,6 +11,9 @@ interface LanSyncStateDao {
     @Query("SELECT value FROM lan_sync_state WHERE `key` = :key")
     suspend fun read(key: String): String?
 
+    @Query("SELECT * FROM lan_sync_state WHERE `key` GLOB :pattern")
+    suspend fun readGroup(pattern: String): List<LanSyncStateEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun write(value: LanSyncStateEntity)
 }

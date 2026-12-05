@@ -3,6 +3,7 @@ package com.suzu.test
 import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.Base64
 import androidx.core.content.FileProvider
 import androidx.room.Room
@@ -14,27 +15,33 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.LanSyncStateEntity
+import com.suzu.test.db.entity.RecentHistoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.resource.LibraryRefurbish
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
+import com.suzu.test.resource.lansync.SyncAssets
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeout
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.io.RandomAccessFile
 import java.nio.file.Files
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
 
 @RunWith(AndroidJUnit4::class)
 class LibraryRefurbishTest {
@@ -85,6 +92,7 @@ class LibraryRefurbishTest {
                 dao.updateKeywords(still.resourceId, "keep")
                 val category = db.categoryDao().insertCategory(CategoryEntity(name = "keep"))
                 db.resourceCategoryDao().addResourceToCategory(ResourceCategoryEntity(still.resourceId, category))
+                db.recentDao().recordUsage(RecentHistoryEntity(resourceId = still.resourceId))
                 still to gif
             }
             val beforeBytes = File(dir, before.first.filename).readBytes()
@@ -96,6 +104,7 @@ class LibraryRefurbishTest {
                 assertEquals(360, migrated.height)
                 assertEquals("keep", migrated.keywords)
                 assertEquals("keep", db.resourceCategoryDao().getCategoriesForResource(migrated.id).single().name)
+                assertEquals(migrated.id, db.recentDao().getRecentHistoryFlow(10).first().single().resourceId)
                 assertEquals(before.second.filename, db.resourceDao().getById(before.second.resourceId)!!.filename)
                 assertArrayEquals(animated, File(dir, before.second.filename).readBytes())
                 assertArrayEquals(beforeBytes, File(dir, before.first.filename).readBytes())
@@ -196,7 +205,7 @@ class LibraryRefurbishTest {
                 assertEquals(720, db.resourceDao().getById(rows[0].resourceId)!!.width)
                 assertEquals(1200, db.resourceDao().getById(rows[1].resourceId)!!.height)
                 // Simulate a process killed after placing the next file but before the SQLite commit.
-                File(dir, "refurbish-v1-${rows[1].resourceId}.png").writeText("interrupted before commit")
+                File(dir, "refurbish-v2-${rows[1].resourceId}.png").writeText("interrupted before commit")
             }
             open().withDatabase { db ->
                 val commits = mutableListOf<Long>()
@@ -212,7 +221,7 @@ class LibraryRefurbishTest {
         }
     }
 
-    @Test fun aPreviouslySyncedLibraryKeepsItsWireIdentity() = runBlocking {
+    @Test fun v181ReopensPreviouslySyncedLibraryAndResizesWithoutChangingWireAssets() = runBlocking {
         val context: Context = ApplicationProvider.getApplicationContext()
         val root = Files.createTempDirectory(context.cacheDir.toPath(), "refurbish-pair-").toFile()
         val dir = File(root, "resources")
@@ -224,6 +233,7 @@ class LibraryRefurbishTest {
                 val peer = "1".repeat(32)
                 val revision = "2".repeat(32)
                 db.lanSyncStateDao().write(LanSyncStateEntity("revision:$peer", revision))
+                db.lanSyncStateDao().write(LanSyncStateEntity("android.library-refurbish.v1", "done"))
                 val library = LanSyncAndroidLibrary(object : ContextWrapper(context) {
                     override fun getFilesDir() = root
                 }, db)
@@ -231,11 +241,74 @@ class LibraryRefurbishTest {
                 val before = library.capture(device, peer)
                 LibraryRefurbish(root).run(db)
                 val row = db.resourceDao().getById(legacy.resourceId)!!
+                val localFile = File(dir, row.filename)
                 assertEquals(legacy.syncKey, row.syncKey)
-                assertEquals(1200, row.width)
-                assertEquals(before, library.capture(device, peer))
+                assertEquals(720, row.width)
+                assertEquals(360, row.height)
+                assertEquals(720 to 360, dimensions(localFile))
+                assertEquals(row.fileMd5, localFile.inputStream().use(ResourceHasher::fileMd5))
+                assertEquals(row.pixelMd5, rawKey(localFile.readBytes()).removePrefix("p:"))
+                val after = library.capture(device, peer)
+                assertEquals(before.library, after.library)
+                assertEquals(before.revision, after.revision)
+                assertEquals(before.skipped, after.skipped)
                 assertEquals(legacy.resourceId, importer.import(source).existingResourceId)
+                assertEquals(legacy.resourceId, importer.import(localFile.readBytes()).existingResourceId)
+
+                val output = File(root, "sync.zip")
+                library.export(output, SyncAssets(setOf(legacy.syncKey), emptySet()), streaming = true)
+                ZipFile(output).use { zip ->
+                    val catalog = zip.getInputStream(zip.getEntry("catalog.json")).bufferedReader().use { JSONObject(it.readText()) }
+                    val asset = catalog.getJSONArray("resources").getJSONObject(0)
+                    assertEquals(1200, asset.getInt("width"))
+                    assertEquals(legacy.syncKey, asset.getString("sync_key"))
+                    assertArrayEquals(File(dir, legacy.filename).readBytes(),
+                        zip.getInputStream(zip.getEntry(asset.getString("asset_path"))).use { it.readBytes() })
+                }
+
+                LibraryRefurbish(root).run(db) { fail("v2 must not process this row again") }
+                assertEquals(row.filename, db.resourceDao().getById(row.id)!!.filename)
+                assertTrue(File(dir, legacy.filename).isFile)
                 assertEquals(1, db.resourceDao().getAllResources().size)
+            }
+        } finally { root.deleteRecursively() }
+    }
+
+    @Test fun v181ReprocessesVeryLongFileAndKeepsBothRowsWithIdenticalResizedPixels() = runBlocking {
+        val context: Context = ApplicationProvider.getApplicationContext()
+        val root = Files.createTempDirectory(context.cacheDir.toPath(), "refurbish-v181-recheck-").toFile()
+        val dir = File(root, "resources")
+        try {
+            Room.inMemoryDatabaseBuilder(context, SuzuDatabase::class.java).build().withDatabase { db ->
+                val importer = ResourceImportService(context, db, dir)
+                val source = png(64, 10_000)
+                val normalized = importer.import(source)
+                val old = importer.importSynced(source, rawKey(source))
+                val oldFile = File(dir, old.filename)
+                val gif = animated.copyOf().apply {
+                    this[6] = 0x84.toByte()
+                    this[7] = 0x03 // logical canvas width 900, two frames
+                }
+                val animation = importer.importSynced(gif, "f:${ResourceHasher.fileMd5(gif)}")
+                val gifFile = File(dir, animation.filename)
+                assertEquals(900, dimensions(gifFile).first)
+                db.lanSyncStateDao().write(LanSyncStateEntity("android.library-refurbish.v1", "done"))
+                // The earlier implementation silently skipped files above heap / 8.
+                RandomAccessFile(oldFile, "rw").use { it.setLength(Runtime.getRuntime().maxMemory() / 8 + 1) }
+                val legacyRow = db.resourceDao().getById(old.resourceId)!!
+                db.resourceDao().update(legacyRow.copy(byteSize = oldFile.length(),
+                    fileMd5 = oldFile.inputStream().buffered().use(ResourceHasher::fileMd5)))
+
+                LibraryRefurbish(root).run(db)
+
+                val resized = db.resourceDao().getById(old.resourceId)!!
+                val originalNormalized = db.resourceDao().getById(normalized.resourceId)!!
+                assertEquals(5 to 720, dimensions(File(dir, resized.filename)))
+                assertEquals(originalNormalized.pixelMd5, resized.pixelMd5)
+                assertNotEquals(originalNormalized.syncKey, resized.syncKey)
+                assertEquals(3, db.resourceDao().getAllResources().size)
+                assertEquals(animation.filename, db.resourceDao().getById(animation.resourceId)!!.filename)
+                assertArrayEquals(gif, gifFile.readBytes())
             }
         } finally { root.deleteRecursively() }
     }
@@ -279,6 +352,12 @@ class LibraryRefurbishTest {
         try { block(this) } finally { close() }
 
     private fun rawKey(bytes: ByteArray) = ResourceCleaner.decodeStatic(bytes)!!.use { "p:${it.md5}" }
+
+    private fun dimensions(file: File): Pair<Int, Int> {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeFile(file.absolutePath, options)
+        return options.outWidth to options.outHeight
+    }
 
     private fun png(width: Int, height: Int): ByteArray {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)

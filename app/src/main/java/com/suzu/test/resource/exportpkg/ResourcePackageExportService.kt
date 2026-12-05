@@ -8,6 +8,7 @@ import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.PackageIcons
+import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.lansync.mapSyncFiles
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -94,7 +95,9 @@ class ResourcePackageExportService(
             dedup.values.sortedWith(compareBy<ResourceEntity> { it.sortOrder }.thenBy { it.id })
         }
 
-        val selectedResources = if (syncAssets == null) resources else resources.filter { it.syncKey in syncAssets.keys }
+        val originals = WireOriginals.read(database)
+        val selectedResources = resources.filter { syncAssets == null || it.syncKey in syncAssets.keys }
+            .map { WireOriginals.asset(it, originals) }
         val totalResourcesCount = selectedResources.size
         val parallel = if (streaming) selectedResources.mapSyncFiles { resource ->
             packResource(resource, resourcesDir, categoryIdToRef, relationDao)
