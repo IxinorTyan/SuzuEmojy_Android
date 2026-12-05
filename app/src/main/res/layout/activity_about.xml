@@ -269,13 +269,14 @@
                         <FrameLayout
                             android:layout_width="38dp"
                             android:layout_height="38dp"
-                            android:background="@drawable/bg_about_icon_circle">
+                            android:background="@drawable/bg_home_icon_blue">
 
                             <ImageView
                                 android:layout_width="22dp"
                                 android:layout_height="22dp"
                                 android:layout_gravity="center"
                                 android:src="@drawable/ic_about_github"
+                                app:tint="@color/ui_accent"
                                 android:contentDescription="GitHub" />
                         </FrameLayout>
 
@@ -427,14 +428,14 @@
                         <FrameLayout
                             android:layout_width="38dp"
                             android:layout_height="38dp"
-                            android:background="@drawable/bg_home_icon_green">
+                            android:background="@drawable/bg_home_icon_blue">
 
                             <ImageView
                                 android:layout_width="20dp"
                                 android:layout_height="20dp"
                                 android:layout_gravity="center"
                                 android:src="@drawable/ic_about_shield"
-                                app:tint="@color/ui_good"
+                                app:tint="@color/ui_accent"
                                 android:contentDescription="隐私保障" />
                         </FrameLayout>
 
@@ -481,14 +482,14 @@
                         <FrameLayout
                             android:layout_width="38dp"
                             android:layout_height="38dp"
-                            android:background="@drawable/bg_home_icon_orange">
+                            android:background="@drawable/bg_home_icon_blue">
 
                             <ImageView
                                 android:layout_width="20dp"
                                 android:layout_height="20dp"
                                 android:layout_gravity="center"
                                 android:src="@drawable/ic_about_sparkle"
-                                app:tint="@color/ui_warning"
+                                app:tint="@color/ui_accent"
                                 android:contentDescription="体验" />
                         </FrameLayout>
 
