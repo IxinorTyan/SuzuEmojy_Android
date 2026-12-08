@@ -183,8 +183,13 @@ class ExportActivity : AppCompatActivity() {
                         if (state.running) {
                             if (progressDialog == null) showProgressDialog()
                             dialogMessage?.text = state.message
-                            dialogProgress?.max = state.total
-                            dialogProgress?.progress = state.progress
+                            dialogProgress?.apply {
+                                isIndeterminate = state.total == 0
+                                if (state.total > 0) {
+                                    max = state.total
+                                    progress = state.progress
+                                }
+                            }
                         } else dismissProgressDialog()
                     }
                 } finally { dismissProgressDialog() }

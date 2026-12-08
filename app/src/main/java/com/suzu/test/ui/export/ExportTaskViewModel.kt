@@ -8,7 +8,6 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.resource.exportpkg.PackageExportScope
-import com.suzu.test.resource.exportpkg.PackageExportStage
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -27,7 +26,7 @@ data class ExportTaskState(
     val message: String = "",
     val summary: String = "",
     val progress: Int = 0,
-    val total: Int = 100
+    val total: Int = 0
 )
 
 class ExportTaskViewModel(application: Application, private val savedState: SavedStateHandle) : AndroidViewModel(application) {
@@ -39,17 +38,16 @@ class ExportTaskViewModel(application: Application, private val savedState: Save
 
     fun export(uri: Uri, suggestedName: String, categories: List<Long>, scope: PackageExportScope) {
         startExport(uri) {
+            val position = ExportPosition()
+            report(position.reading())
             val name = queryName(uri) ?: "$suggestedName.zip"
             val packageName = if (name.endsWith(".zip", true)) name.dropLast(4) else name
             val result = ResourcePackageExportService(app, DatabaseProvider.getDatabase(app)).exportToZip(
                 uri, packageName, categories, scope
-            ) { stage, progress, total ->
-                val verb = if (stage == PackageExportStage.PACKING) "准备" else "写入"
-                mutableState.update { it.copy(message = "正在$verb: $progress / $total", progress = progress, total = total.coerceAtLeast(1)) }
-            }
+            ) { report(position.display(it)) }
             unfinished = null
             val warnings = result.manifest.optJSONArray("warnings")?.length() ?: 0
-            mutableState.update { it.copy(message = "导出完成：$name",
+            mutableState.update { it.copy(message = "导出完成：$name", progress = it.total,
                 summary = "导出 ${result.exportedCount} 张，跳过 ${result.skippedCount} 张" + if (warnings > 0) "，$warnings 个图标未导出" else "") }
         }
     }
@@ -66,22 +64,28 @@ class ExportTaskViewModel(application: Application, private val savedState: Save
             var warnings = 0
             categories.forEachIndexed { index, category ->
                 currentCoroutineContext().ensureActive()
-                mutableState.update { it.copy(message = "正在导出 ${index + 1} / ${categories.size}：${category.name}",
-                    progress = index, total = categories.size) }
+                val position = ExportPosition(index, categories.size, category.name)
+                report(position.reading())
                 val target = directory.create(category.name)
                 unfinished = target
-                val result = service.exportToZip(target, category.name, listOf(category.id), PackageExportScope.CATEGORIES)
+                val result = service.exportToZip(target, category.name, listOf(category.id), PackageExportScope.CATEGORIES) {
+                    report(position.display(it))
+                }
                 unfinished = null
                 completedPackages++
                 skipped += result.skippedCount
                 warnings += result.manifest.optJSONArray("warnings")?.length() ?: 0
             }
-            mutableState.update { it.copy(message = "导出完成：已导出 $completedPackages 个资源包", progress = completedPackages,
+            mutableState.update { it.copy(message = "导出完成：已导出 $completedPackages 个资源包", progress = it.total,
                 summary = listOfNotNull(
                     "跳过 $skipped 张图片".takeIf { skipped > 0 },
                     "$warnings 个图标未导出".takeIf { warnings > 0 }
                 ).joinToString("，")) }
         }
+    }
+
+    private fun report(progress: ExportProgress) {
+        mutableState.update { it.copy(message = progress.message, progress = progress.current, total = progress.total) }
     }
 
     private class ExportWork(var unfinished: Uri?, var completedPackages: Int = 0)

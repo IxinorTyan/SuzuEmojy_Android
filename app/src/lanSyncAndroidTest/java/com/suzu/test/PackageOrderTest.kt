@@ -10,6 +10,8 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.resource.ResourceImportService
+import com.suzu.test.resource.exportpkg.PackageExportProgress
+import com.suzu.test.resource.exportpkg.PackageExportStage
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import kotlinx.coroutines.flow.first
@@ -55,10 +57,22 @@ class PackageOrderTest {
             source.resourceDao().updateSortOrder(red.resourceId, 0)
             assertEquals(galleryOrder.map { it.resourceId }, source.resourceDao().getOrderedResourceIds())
 
+            val progress = mutableListOf<PackageExportProgress>()
             ResourcePackageExportService(context, source).apply {
                 exportToZip(Uri.fromFile(allZip), "all")
-                exportToZip(Uri.fromFile(singleZip), "one", listOf(z))
+                exportToZip(Uri.fromFile(singleZip), "one", listOf(z)) { progress.add(it) }
             }
+            val filenames = source.resourceCategoryDao().getResourcesForCategoryList(z).map { it.filename }
+            assertEquals(
+                listOf(
+                    PackageExportProgress(PackageExportStage.PACKING, 0, 2, filenames[0]),
+                    PackageExportProgress(PackageExportStage.PACKING, 1, 2, filenames[1]),
+                    PackageExportProgress(PackageExportStage.CATALOG),
+                    PackageExportProgress(PackageExportStage.WRITING, 0, 2, filenames[0]),
+                    PackageExportProgress(PackageExportStage.WRITING, 1, 2, filenames[1]),
+                    PackageExportProgress(PackageExportStage.FINALIZING)
+                ), progress
+            )
             val local = ResourceImportService(context, restored).import(png(Color.YELLOW))
             val restoredImport = ResourcePackageImportService(context, restored, ResourceImportService(context, restored))
             restoredImport.importFromZip(Uri.fromFile(allZip)) { _, _, _ -> }

@@ -120,8 +120,9 @@ class LanSyncViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun upload(connection: LanSyncClient, file: File): String {
         report("正在导出资源包…")
         val db = DatabaseProvider.getDatabase(app)
-        val exported = ResourcePackageExportService(app, db).exportToZip(Uri.fromFile(file), "SuzuEmojy") { _, count, total ->
-            report("正在导出：$count / $total")
+        val exported = ResourcePackageExportService(app, db).exportToZip(Uri.fromFile(file), "SuzuEmojy") { progress ->
+            if (progress.total > 0) report("正在导出：${progress.completed} / ${progress.total}")
+            else report("正在导出资源包…")
         }
         val receipt = connection.upload(file) { pct -> report("正在发送：$pct%", pct) }
         val skipped = if (exported.skippedCount > 0) "；手机导出时跳过 ${exported.skippedCount} 项" else ""

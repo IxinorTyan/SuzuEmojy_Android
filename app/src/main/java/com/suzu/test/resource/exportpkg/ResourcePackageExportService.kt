@@ -22,8 +22,17 @@ import java.util.zip.ZipOutputStream
 
 enum class PackageExportStage {
     PACKING,
-    WRITING
+    CATALOG,
+    WRITING,
+    FINALIZING
 }
+
+data class PackageExportProgress(
+    val stage: PackageExportStage,
+    val completed: Int = 0,
+    val total: Int = 0,
+    val filename: String? = null
+)
 
 enum class PackageExportScope { ALL, CATEGORIES }
 
@@ -49,7 +58,7 @@ class ResourcePackageExportService(
         packageName: String,
         selectedCategoryIds: List<Long> = emptyList(),
         exportScope: PackageExportScope = if (selectedCategoryIds.isEmpty()) PackageExportScope.ALL else PackageExportScope.CATEGORIES,
-        onProgress: ((stage: PackageExportStage, progress: Int, total: Int) -> Unit)? = null
+        onProgress: ((PackageExportProgress) -> Unit)? = null
     ): PackageExportSummary = export(targetUri, packageName, selectedCategoryIds, exportScope, null, false, onProgress)
 
     internal suspend fun exportForSync(targetUri: Uri, assets: SyncAssets, streaming: Boolean): PackageExportSummary =
@@ -57,7 +66,7 @@ class ResourcePackageExportService(
 
     private suspend fun export(
         targetUri: Uri, packageName: String, selectedCategoryIds: List<Long>, exportScope: PackageExportScope,
-        syncAssets: SyncAssets?, streaming: Boolean, onProgress: ((stage: PackageExportStage, progress: Int, total: Int) -> Unit)?
+        syncAssets: SyncAssets?, streaming: Boolean, onProgress: ((PackageExportProgress) -> Unit)?
     ): PackageExportSummary {
         val packageBaseName = normalizePackageName(packageName)
         val exportAll = exportScope == PackageExportScope.ALL
@@ -114,6 +123,7 @@ class ResourcePackageExportService(
         } else null
         selectedResources.forEachIndexed { index, resource ->
             currentCoroutineContext().ensureActive()
+            onProgress?.invoke(PackageExportProgress(PackageExportStage.PACKING, index, totalResourcesCount, resource.filename))
             val packed = if (parallel != null) parallel[index] else packResource(
                 resource = resource,
                 resourcesDir = resourcesDir,
@@ -132,9 +142,9 @@ class ResourcePackageExportService(
                 totalAssetBytes += packed.assetSize
                 relationsCount += packed.categoryRefs.size
             }
-            onProgress?.invoke(PackageExportStage.PACKING, index + 1, totalResourcesCount)
         }
 
+        onProgress?.invoke(PackageExportProgress(PackageExportStage.CATALOG))
         val iconAssets = linkedMapOf<String, ByteArray>()
         val warnings = JSONArray()
         val categoriesJson = JSONArray().apply {
@@ -222,9 +232,7 @@ class ResourcePackageExportService(
             }
         }
 
-        writeZip(targetUri, manifest, catalog, exportedResources, iconAssets, streaming) { progress, total ->
-            onProgress?.invoke(PackageExportStage.WRITING, progress, total)
-        }
+        writeZip(targetUri, manifest, catalog, exportedResources, iconAssets, streaming, onProgress)
 
         TestLog.i(
             MODULE,
@@ -294,11 +302,12 @@ class ResourcePackageExportService(
         resources: List<ExportedResource>,
         iconAssets: Map<String, ByteArray>,
         streaming: Boolean,
-        onWriteProgress: ((progress: Int, total: Int) -> Unit)? = null
+        onProgress: ((PackageExportProgress) -> Unit)?
     ) {
-        val resolver = context.contentResolver
-        resolver.openOutputStream(targetUri, "w")?.use { output ->
-            ZipOutputStream(output).use { zip ->
+        val output = context.contentResolver.openOutputStream(targetUri, "w")
+            ?: throw IllegalStateException("无法打开导出目标文件")
+        output.use { stream ->
+            ZipOutputStream(stream).use { zip ->
                 putEntry(zip, "manifest.json", manifest.toString(2).toByteArray(Charsets.UTF_8))
                 putEntry(zip, "catalog.json", catalog.toString(2).toByteArray(Charsets.UTF_8))
                 iconAssets.forEach { (path, bytes) ->
@@ -311,14 +320,15 @@ class ResourcePackageExportService(
                 val total = resources.size
                 resources.forEachIndexed { index, item ->
                     currentCoroutineContext().ensureActive()
+                    onProgress?.invoke(PackageExportProgress(PackageExportStage.WRITING, index, total, item.displayName))
                     val file = File(resourcesDir, item.displayName)
                     if (file.exists() && file.isFile) {
                         putEntry(zip, item.assetPath, file)
                     }
-                    onWriteProgress?.invoke(index + 1, total)
                 }
+                onProgress?.invoke(PackageExportProgress(PackageExportStage.FINALIZING))
             }
-        } ?: throw IllegalStateException("无法打开导出目标文件")
+        }
     }
 
     private suspend fun putEntry(zip: ZipOutputStream, name: String, file: File) {
