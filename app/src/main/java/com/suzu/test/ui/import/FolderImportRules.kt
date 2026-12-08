@@ -23,6 +23,6 @@ internal fun normalizeFolderCategoryName(name: String?): String? {
 internal fun formatUnreadableDirectories(paths: List<String>): String {
     if (paths.isEmpty()) return ""
     val examples = paths.take(5).joinToString("\n")
-    val remainder = if (paths.size > 5) "\n另有 ${paths.size - 5} 个文件夹" else ""
-    return "有 ${paths.size} 个子文件夹读取失败，扫描结果不完整：\n$examples$remainder"
+    val remainder = if (paths.size > 5) "\n另有 ${paths.size - 5} 个目录" else ""
+    return "有 ${paths.size} 个子目录读取失败，扫描结果不完整：\n$examples$remainder"
 }

@@ -64,7 +64,7 @@ object FloatingBallConfig {
         NONE(0, "关闭"),
         SWITCH_KEYBOARD(1, "切换键盘"),
         OPEN_SEARCH(2, "唤起搜索框"),
-        TOGGLE_FAVORITES(3, "展开收藏夹");
+        TOGGLE_FAVORITES(3, "展开分类夹");
 
         companion object {
             fun fromId(id: Int): EdgeGestureAction =

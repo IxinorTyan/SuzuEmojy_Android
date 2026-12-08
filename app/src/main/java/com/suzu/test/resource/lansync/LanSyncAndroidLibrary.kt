@@ -64,7 +64,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
                 is CategoryIconResult.Text -> SyncIcon("text", parsed.content)
                 else -> {
                     val source = PackageIcons.sourceFile(context, db, category.iconPath)
-                        ?: throw IOException("收藏夹图标无法读取：${category.name}")
+                        ?: throw IOException("分类夹图标无法读取：${category.name}")
                     val path = "icons/${iconDigest(source)}.${source.extension.lowercase()}"
                     iconFiles[path] = source
                     SyncIcon("image", path)
@@ -308,7 +308,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
         ReceivedPackageValidation.readMetadata(zip, zip.getEntry(entry) ?: error("资源包缺少 $entry")).toString(Charsets.UTF_8)
 
     private fun verifyIcon(file: File, asset: String) {
-        require(asset.startsWith("icons/${iconDigest(file)}.")) { "收藏夹图标校验失败。" }
+        require(asset.startsWith("icons/${iconDigest(file)}.")) { "分类夹图标校验失败。" }
     }
 
     private fun iconDigest(file: File): String {

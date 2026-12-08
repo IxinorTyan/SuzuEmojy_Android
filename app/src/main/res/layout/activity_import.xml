@@ -67,7 +67,7 @@
                         android:id="@+id/tvSubtitle"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="支持相册、文件、文件夹及资源包导入"
+                        android:text="支持相册、文件、目录及资源包导入"
                         android:textSize="12sp"
                         android:textColor="@color/ui_muted"
                         android:layout_marginTop="2dp" />
@@ -122,8 +122,8 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                app:actionTitle="从文件夹批量导入"
-                app:actionDetail="包含所有子文件夹图片，按一级子文件夹分类"
+                app:actionTitle="从目录批量导入"
+                app:actionDetail="包含所有子目录图片，按一级子目录建立分类夹"
                 app:actionIcon="@drawable/ic_category_default" />
 
             <!-- 4. 从资源包导入 -->
@@ -133,7 +133,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
                 app:actionTitle="从资源包 (.zip) 导入"
-                app:actionDetail="快速导入已备份的表情包与对应分类结构"
+                app:actionDetail="快速导入已备份的表情包与对应分类夹结构"
                 app:actionIcon="@drawable/ic_export_simple" />
 
             <!-- 进度与导入结果反馈容器 (未开始时完全隐藏，无空高；留有阴影安全区) -->

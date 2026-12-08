@@ -266,7 +266,7 @@ class LibraryPagerAdapter(
                     filter.isActive -> "没有符合筛选条件的表情"
                     query.isNotBlank() -> "没有找到匹配「$query」的表情"
                     selection == "ALL" -> "资源库为空，请先导入"
-                    else -> "该分类暂无图片"
+                    else -> "该分类夹暂无图片"
                 }
             } else {
                 binding.tvPageEmptyHint.visibility = View.GONE

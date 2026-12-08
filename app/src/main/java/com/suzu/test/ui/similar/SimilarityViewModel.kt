@@ -56,7 +56,7 @@ class SimilarityViewModel(application: Application) : AndroidViewModel(applicati
                 mutableState.value = mutableState.value.copy(categories = categories)
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
-                mutableState.value = mutableState.value.copy(message = "分类读取失败，仍可尝试扫描全部资源。")
+                mutableState.value = mutableState.value.copy(message = "分类夹读取失败，仍可尝试扫描全部资源。")
             }
         }
     }

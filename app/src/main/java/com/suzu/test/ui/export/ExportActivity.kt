@@ -47,6 +47,11 @@ class ExportActivity : AppCompatActivity() {
         }
     }
 
+    private val chooseExportDirectory = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { treeUri ->
+        if (treeUri != null) taskModel.exportSeparately(treeUri, pendingSelectedCategoryIds)
+        else binding.tvProgress.text = "已取消导出"
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityExportBinding.inflate(layoutInflater)
@@ -83,7 +88,11 @@ class ExportActivity : AppCompatActivity() {
         }
 
         binding.btnExportSelected.setOnClickListener {
-            showCategorySelectDialog()
+            showCategorySelectDialog(separately = false)
+        }
+
+        binding.btnExportSeparately.setOnClickListener {
+            showCategorySelectDialog(separately = true)
         }
 
         binding.btnBack.setOnClickListener {
@@ -113,22 +122,26 @@ class ExportActivity : AppCompatActivity() {
         })
     }
 
-    private fun showCategorySelectDialog() {
+    private fun showCategorySelectDialog(separately: Boolean) {
         lifecycleScope.launch {
             val categories = loadCategories()
 
             if (categories.isEmpty()) {
-                Toast.makeText(this@ExportActivity, "当前没有可导出的收藏夹", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@ExportActivity, "当前没有可导出的分类夹", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
-            CategoryRows.pickMany(this@ExportActivity, lifecycleScope, "导出指定收藏夹", categories,
+            val title = if (separately) "按分类夹分别导出" else "导出指定分类夹"
+            CategoryRows.pickMany(this@ExportActivity, lifecycleScope, title, categories,
                 initiallyChecked = pendingSelectedCategoryIds.toSet(), positive = "继续", requireSelection = true) { chosen ->
                 pendingSelectedCategoryIds = chosen.toList()
                 pendingExportScope = PackageExportScope.CATEGORIES
                 renderSelected(categories)
-                binding.tvProgress.text = "已选择 ${chosen.size} 个收藏夹"
-                openFileCreator()
+                binding.tvProgress.text = "已选择 ${chosen.size} 个分类夹"
+                if (separately) {
+                    binding.tvProgress.text = "请选择资源包保存目录"
+                    chooseExportDirectory.launch(null)
+                } else openFileCreator()
             }
         }
     }
@@ -162,6 +175,7 @@ class ExportActivity : AppCompatActivity() {
                     taskModel.state.collect { state ->
                         binding.btnExportAll.isEnabled = !state.running
                         binding.btnExportSelected.isEnabled = !state.running
+                        binding.btnExportSeparately.isEnabled = !state.running
                         if (state.message.isNotEmpty()) {
                             binding.tvProgress.text = state.message
                             binding.tvSummary.text = state.summary

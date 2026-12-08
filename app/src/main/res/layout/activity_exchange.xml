@@ -8,10 +8,10 @@
             android:layout_width="match_parent" android:layout_height="wrap_content" app:pageTitle="导入导出" />
         <com.suzu.test.ui.components.SuzuActionCard android:id="@+id/importStickers"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp"
-            app:actionTitle="导入表情" app:actionDetail="相册、文件、文件夹或资源包" app:actionIcon="@drawable/ic_home_import_add" />
+            app:actionTitle="导入表情" app:actionDetail="相册、文件、目录或资源包" app:actionIcon="@drawable/ic_home_import_add" />
         <com.suzu.test.ui.components.SuzuActionCard android:id="@+id/exportStickers"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp"
-            app:actionTitle="导出资源包" app:actionDetail="导出全部表情或指定收藏夹" app:actionIcon="@drawable/ic_export_simple" />
+            app:actionTitle="导出资源包" app:actionDetail="导出全部表情或指定分类夹" app:actionIcon="@drawable/ic_export_simple" />
         <com.suzu.test.ui.components.SuzuActionCard android:id="@+id/lanSync"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp"
             app:actionTitle="局域网同步" app:actionDetail="同步手机与电脑的图库" app:actionIcon="@drawable/ic_lan_sync" />

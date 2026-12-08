@@ -347,7 +347,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="分类栏图标大小 (36 - 64 dp)"
+                            android:text="分类夹栏图标大小 (36 - 64 dp)"
                             android:textSize="14sp"
                             android:textStyle="bold"
                             android:textColor="@color/ui_ink" />
@@ -378,7 +378,7 @@
             <TextView
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="按键与分类导航"
+                android:text="按键与分类夹导航"
                 android:textSize="13sp"
                 android:textStyle="bold"
                 android:textColor="@color/ui_muted"
@@ -503,7 +503,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="显示「展开收藏夹」按钮"
+                                android:text="显示「展开分类夹」按钮"
                                 android:textSize="15sp"
                                 android:textStyle="bold"
                                 android:textColor="@color/ui_ink" />
@@ -511,7 +511,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="控制键盘顶部展开分类面板的按钮"
+                                android:text="控制键盘顶部展开分类夹面板的按钮"
                                 android:textSize="11sp"
                                 android:textColor="@color/ui_muted"
                                 android:layout_marginTop="2dp" />

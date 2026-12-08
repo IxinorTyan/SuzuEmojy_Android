@@ -30,11 +30,11 @@ internal class LanReconciliation(private val library: LanSyncAndroidLibrary, pri
         val hold = if (streaming) readKeys(reply.getJSONArray("hold")).toMutableSet() else mutableSetOf()
         require(hold.containsAll(before.skipped) && target.resources.none { it.key in hold }) { "同步跳过清单无效。" }
         val bindingsJson = reply.getJSONObject("bindings")
-        require(bindingsJson.length() <= target.categories.size) { "收藏夹同步映射无效。" }
+        require(bindingsJson.length() <= target.categories.size) { "分类夹同步映射无效。" }
         val bindings = bindingsJson.keys().asSequence().associateWith(bindingsJson::getString)
         val categories = target.categories.map { it.id }.toSet()
         require(bindings.keys.all { it in categories } && bindings.values.toSet().size == bindings.size &&
-            bindings.values.all { it in before.categories }) { "收藏夹同步映射无效。" }
+            bindings.values.all { it in before.categories }) { "分类夹同步映射无效。" }
         val receive = SyncAssets.needed(before.library, target)
         val send = SyncAssets.read(reply.getJSONObject("send"))
         require(send.within(before.library) && send.within(target)) { "电脑请求的同步资源不在清单中。" }

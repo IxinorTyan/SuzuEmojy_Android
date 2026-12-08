@@ -55,6 +55,9 @@ class ResourceImportService(
 
     suspend fun import(bytes: ByteArray): ImportResult = importPrepared(prepare(bytes))
 
+    internal suspend fun importFromOrderedPackage(bytes: ByteArray): ImportResult =
+        importPrepared(prepare(bytes), recordDuplicateUse = false)
+
     internal suspend fun importSynced(bytes: ByteArray, expectedKey: String): ImportResult {
         val prepared = prepare(bytes, checkDuplicate = true, local = false)
         require(prepared.syncKey == expectedKey) { "资源的 sync_key 校验失败" }

@@ -14,6 +14,8 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -36,38 +38,81 @@ class ExportTaskViewModel(application: Application, private val savedState: Save
     private var job: Job? = null
 
     fun export(uri: Uri, suggestedName: String, categories: List<Long>, scope: PackageExportScope) {
+        startExport(uri) {
+            val name = queryName(uri) ?: "$suggestedName.zip"
+            val packageName = if (name.endsWith(".zip", true)) name.dropLast(4) else name
+            val result = ResourcePackageExportService(app, DatabaseProvider.getDatabase(app)).exportToZip(
+                uri, packageName, categories, scope
+            ) { stage, progress, total ->
+                val verb = if (stage == PackageExportStage.PACKING) "准备" else "写入"
+                mutableState.update { it.copy(message = "正在$verb: $progress / $total", progress = progress, total = total.coerceAtLeast(1)) }
+            }
+            unfinished = null
+            val warnings = result.manifest.optJSONArray("warnings")?.length() ?: 0
+            mutableState.update { it.copy(message = "导出完成：$name",
+                summary = "导出 ${result.exportedCount} 张，跳过 ${result.skippedCount} 张" + if (warnings > 0) "，$warnings 个图标未导出" else "") }
+        }
+    }
+
+    fun exportSeparately(tree: Uri, categoryIds: List<Long>) {
+        startExport {
+            val database = DatabaseProvider.getDatabase(app)
+            val ids = categoryIds.toSet()
+            val categories = database.categoryDao().getAllCategories().filter { it.id in ids }
+            require(categories.isNotEmpty() && categories.size == ids.size) { "分类夹已变化，请重新选择" }
+            val directory = PackageExportDirectory(app.contentResolver, tree)
+            val service = ResourcePackageExportService(app, database)
+            var skipped = 0
+            var warnings = 0
+            categories.forEachIndexed { index, category ->
+                currentCoroutineContext().ensureActive()
+                mutableState.update { it.copy(message = "正在导出 ${index + 1} / ${categories.size}：${category.name}",
+                    progress = index, total = categories.size) }
+                val target = directory.create(category.name)
+                unfinished = target
+                val result = service.exportToZip(target, category.name, listOf(category.id), PackageExportScope.CATEGORIES)
+                unfinished = null
+                completedPackages++
+                skipped += result.skippedCount
+                warnings += result.manifest.optJSONArray("warnings")?.length() ?: 0
+            }
+            mutableState.update { it.copy(message = "导出完成：已导出 $completedPackages 个资源包", progress = completedPackages,
+                summary = listOfNotNull(
+                    "跳过 $skipped 张图片".takeIf { skipped > 0 },
+                    "$warnings 个图标未导出".takeIf { warnings > 0 }
+                ).joinToString("，")) }
+        }
+    }
+
+    private class ExportWork(var unfinished: Uri?, var completedPackages: Int = 0)
+
+    private fun startExport(uri: Uri? = null, work: suspend ExportWork.() -> Unit) {
         if (state.value.running) return
         savedState["running"] = true
         mutableState.value = ExportTaskState(running = true, message = "正在准备导出…")
         job = viewModelScope.launch {
+            val task = ExportWork(uri)
             try {
-                val (result, displayName) = withContext(Dispatchers.IO) {
-                    val name = queryName(uri) ?: "$suggestedName.zip"
-                    val packageName = if (name.endsWith(".zip", true)) name.dropLast(4) else name
-                    ResourcePackageExportService(app, DatabaseProvider.getDatabase(app)).exportToZip(
-                        uri, packageName, categories, scope
-                    ) { stage, progress, total ->
-                        val verb = if (stage == PackageExportStage.PACKING) "准备" else "写入"
-                        mutableState.update { it.copy(message = "正在$verb: $progress / $total", progress = progress, total = total.coerceAtLeast(1)) }
-                    } to name
-                }
-                val warnings = result.manifest.optJSONArray("warnings")?.length() ?: 0
-                mutableState.update { it.copy(message = "导出完成：$displayName",
-                    summary = "导出 ${result.exportedCount} 张，跳过 ${result.skippedCount} 张" + if (warnings > 0) "，$warnings 个图标未导出" else "") }
+                withContext(Dispatchers.IO) { task.work() }
             } catch (e: CancellationException) {
                 mutableState.update { it.copy(message = "正在取消并清理未完成文件…") }
-                val cleaned = cleanup(uri)
-                mutableState.update { it.copy(message = "导出已取消", summary = if (cleaned) "" else "未能清理未完成文件，请在保存位置手动删除") }
+                finishInterrupted(task, "导出已取消")
                 throw e
             } catch (e: Exception) {
-                val cleaned = cleanup(uri)
-                mutableState.update { it.copy(message = "导出失败", summary = (e.message ?: "无法写入文件") +
-                    if (cleaned) "" else "\n未能清理未完成文件，请在保存位置手动删除") }
+                finishInterrupted(task, "导出失败", e.message ?: "无法写入文件")
             } finally {
                 savedState["running"] = false
                 mutableState.update { it.copy(running = false) }
             }
         }
+    }
+
+    private suspend fun finishInterrupted(task: ExportWork, message: String, error: String? = null) {
+        val cleaned = task.unfinished?.let { cleanup(it) } ?: true
+        val summary = listOfNotNull(error,
+            "已保留 ${task.completedPackages} 个已导出的资源包".takeIf { task.completedPackages > 0 },
+            "未能清理未完成文件，请在保存位置手动删除".takeUnless { cleaned }).joinToString("\n")
+        mutableState.update { it.copy(message = message, summary = summary) }
     }
 
     fun cancel() { job?.cancel() }

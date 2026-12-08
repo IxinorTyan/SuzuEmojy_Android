@@ -41,7 +41,7 @@ internal class FolderImageScanner(
         val images = mutableListOf<ScannedFolderImage>()
         val unreadable = mutableListOf<String>()
         var scannedDirectories = 0
-        pending.addLast(Directory(rootId, rootCategory, rootName ?: "所选文件夹", isRoot = true))
+        pending.addLast(Directory(rootId, rootCategory, rootName ?: "所选目录", isRoot = true))
 
         while (pending.isNotEmpty()) {
             currentCoroutineContext().ensureActive()
@@ -61,7 +61,7 @@ internal class FolderImageScanner(
                 if (entry.mimeType?.equals(DIRECTORY_MIME_TYPE, ignoreCase = true) == true) {
                     if (!visited.add(entry.id)) continue
                     val rawName = entry.name?.trim()?.takeIf { it.isNotEmpty() }
-                    val name = rawName ?: "未命名文件夹"
+                    val name = rawName ?: "未命名目录"
                     val category = if (directory.isRoot) {
                         normalizeFolderCategoryName(rawName) ?: rootCategory
                     } else directory.categoryName

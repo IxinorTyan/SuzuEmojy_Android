@@ -136,7 +136,6 @@ class LibraryActivity : AppCompatActivity() {
                 if (selection == categoryController.currentSelection) {
                     currentDisplayedItems = list
                     updateTitleAndCount(selection, list)
-                    dragHelper?.updateItems(list)
                 }
             },
             isScaleEnabled = { !isSortingMode && !isSelectionMode },
@@ -260,7 +259,7 @@ class LibraryActivity : AppCompatActivity() {
                 database.categoryDao().getAllCategories()
             }
             if (categories.isEmpty()) {
-                Toast.makeText(this@LibraryActivity, "暂无自定义分类可排序", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LibraryActivity, "暂无自定义分类夹可排序", Toast.LENGTH_SHORT).show()
                 categoryReorderOpening = false
                 return@launch
             }
@@ -296,11 +295,8 @@ class LibraryActivity : AppCompatActivity() {
                 val helper = LibraryDragHelper(
                     scope = lifecycleScope,
                     adapter = holder.adapter,
-                    isDragAllowed = { isSortingMode && viewModel.searchQuery.value.isBlank() && !viewModel.filterState.value.isActive },
-                    isAllSelected = { categoryController.currentSelection == "ALL" },
-                    getSelectedCategoryId = { categoryController.currentSelection.toLongOrNull() }
+                    isDragAllowed = { isSortingMode && viewModel.searchQuery.value.isBlank() && !viewModel.filterState.value.isActive }
                 )
-                helper.updateItems(holder.displayedItems)
                 helper.attachToRecyclerView(holder.binding.rvPageGrid)
                 dragHelper = helper
                 holder.binding.rvPageGrid.addOnItemTouchListener(dragTouchListener)
@@ -499,8 +495,8 @@ class LibraryActivity : AppCompatActivity() {
             libraryPagerAdapter.setSelectionState(isSelectionMode, selectedIds)
             updateBatchActionBar()
         }
-        binding.btnBatchMoveToFront.setOnClickListener { handleBatchMoveToFront() }
-        binding.btnBatchMoveToBack.setOnClickListener { handleBatchMoveToBack() }
+        binding.btnBatchMoveToFront.setOnClickListener { handleBatchMoveToEdge(front = true) }
+        binding.btnBatchMoveToBack.setOnClickListener { handleBatchMoveToEdge(front = false) }
 
         binding.btnBatchOperation.setOnClickListener { view ->
             if (selectedIds.isEmpty()) return@setOnClickListener
@@ -515,7 +511,7 @@ class LibraryActivity : AppCompatActivity() {
     private fun showBatchOperationMenu(anchorView: View) {
         val popup = PopupMenu(this, anchorView)
         popup.menu.add(0, 2, 2, "关键词")
-        popup.menu.add(0, 3, 3, "分类")
+        popup.menu.add(0, 3, 3, "分类夹")
         popup.menu.add(0, 4, 4, "导出")
 
         popup.setOnMenuItemClickListener { item ->
@@ -529,42 +525,15 @@ class LibraryActivity : AppCompatActivity() {
         popup.show()
     }
 
-    private fun handleBatchMoveToFront() {
+    private fun handleBatchMoveToEdge(front: Boolean) {
         if (selectedIds.isEmpty()) return
-        val currentSelection = categoryController.currentSelection
-        val orderedSelectedIds = currentDisplayedItems.filter { selectedIds.contains(it.id) }.map { it.id } +
-                selectedIds.filter { id -> currentDisplayedItems.none { it.id == id } }
-
+        val ids = selectedIds.toSet()
         lifecycleScope.launch {
             val count = withContext(Dispatchers.IO) {
-                if (currentSelection == "ALL") {
-                    database.resourceDao().moveResourcesToFront(orderedSelectedIds)
-                } else {
-                    val catId = currentSelection.toLongOrNull() ?: 0L
-                    database.resourceCategoryDao().moveResourcesToFrontInCategory(catId, orderedSelectedIds)
-                }
+                database.resourceDao().moveSelectedResourcesToEdge(ids, front)
             }
-            Toast.makeText(this@LibraryActivity, "已将 $count 张表情移动到最前", Toast.LENGTH_SHORT).show()
-            setSelectionMode(false)
-        }
-    }
-
-    private fun handleBatchMoveToBack() {
-        if (selectedIds.isEmpty()) return
-        val currentSelection = categoryController.currentSelection
-        val orderedSelectedIds = currentDisplayedItems.filter { selectedIds.contains(it.id) }.map { it.id } +
-                selectedIds.filter { id -> currentDisplayedItems.none { it.id == id } }
-
-        lifecycleScope.launch {
-            val count = withContext(Dispatchers.IO) {
-                if (currentSelection == "ALL") {
-                    database.resourceDao().moveResourcesToBack(orderedSelectedIds)
-                } else {
-                    val catId = currentSelection.toLongOrNull() ?: 0L
-                    database.resourceCategoryDao().moveResourcesToBackInCategory(catId, orderedSelectedIds)
-                }
-            }
-            Toast.makeText(this@LibraryActivity, "已将 $count 张表情移动到最后", Toast.LENGTH_SHORT).show()
+            val position = if (front) "最前" else "最后"
+            Toast.makeText(this@LibraryActivity, "已将 $count 张表情移动到$position", Toast.LENGTH_SHORT).show()
             setSelectionMode(false)
         }
     }
@@ -639,24 +608,24 @@ class LibraryActivity : AppCompatActivity() {
                 database.categoryDao().getAllCategories()
             }
             if (allCats.isEmpty()) {
-                Toast.makeText(this@LibraryActivity, "暂无可用分类，请先在分类栏新建分类", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LibraryActivity, "暂无可用分类夹，请先在分类夹栏新建分类夹", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
             val options = mutableListOf<String>()
-            options.add("添加到分类...")
+            options.add("添加到分类夹...")
             if (isSpecificCategory) {
                 val catName = withContext(Dispatchers.IO) {
-                    database.categoryDao().getCategoryById(currentCatId)?.name ?: "当前分类"
+                    database.categoryDao().getCategoryById(currentCatId)?.name ?: "当前分类夹"
                 }
-                options.add("从当前分类「$catName」移出")
+                options.add("从当前分类夹「$catName」移出")
             }
 
             AlertDialog.Builder(this@LibraryActivity)
-                .setTitle("批量分类 (${targetIds.size} 项)")
+                .setTitle("批量归类 (${targetIds.size} 项)")
                 .setItems(options.toTypedArray()) { _, which ->
                     when (options[which]) {
-                        "添加到分类..." -> showSelectTargetCategoryDialog(targetIds, allCats)
+                        "添加到分类夹..." -> showSelectTargetCategoryDialog(targetIds, allCats)
                         else -> executeBatchRemoveFromCurrentCategory(targetIds, currentCatId)
                     }
                 }
@@ -666,7 +635,7 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     private fun showSelectTargetCategoryDialog(targetIds: List<Long>, allCats: List<CategoryEntity>) {
-        CategoryRows.pickOne(this, lifecycleScope, "选择要添加到的目标分类", allCats) { targetCat ->
+        CategoryRows.pickOne(this, lifecycleScope, "选择要添加到的目标分类夹", allCats) { targetCat ->
             lifecycleScope.launch {
                 val addedCount = withContext(Dispatchers.IO) {
                     database.resourceCategoryDao().addResourcesToCategoryBatch(targetIds, targetCat.id)
@@ -681,7 +650,7 @@ class LibraryActivity : AppCompatActivity() {
             val removedCount = withContext(Dispatchers.IO) {
                 database.resourceCategoryDao().removeResourcesFromCategoryBatch(currentCatId, targetIds)
             }
-            Toast.makeText(this@LibraryActivity, "已从该分类移出 $removedCount 张表情", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@LibraryActivity, "已从该分类夹移出 $removedCount 张表情", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -773,9 +742,9 @@ class LibraryActivity : AppCompatActivity() {
         } else {
             val catId = selection.toLongOrNull()
             if (catId != null) {
-                categoryController.getCategoryName(catId) ?: "分类"
+                categoryController.getCategoryName(catId) ?: "分类夹"
             } else {
-                "分类"
+                "分类夹"
             }
         }
         binding.pageHeading.tvTitle.text = title
@@ -805,7 +774,7 @@ class LibraryActivity : AppCompatActivity() {
             actions.add("移动到最前")
             actions.add("移动到最后")
             actions.add("调整位置")
-            actions.add("分类")
+            actions.add("分类夹")
             actions.add("导出")
             if (catName != null) {
                 actions.add("设为「$catName」的图标")
@@ -818,10 +787,10 @@ class LibraryActivity : AppCompatActivity() {
                     when (actions[which]) {
                         "分享" -> ResourceShareHelper.share(this@LibraryActivity, resource)
                         "编辑关键词" -> showEditKeywordsDialog(resource)
-                        "移动到最前" -> moveSingleResourceToFront(resource, selection)
-                        "移动到最后" -> moveSingleResourceToBack(resource, selection)
+                        "移动到最前" -> moveSingleResourceToEdge(resource.id, front = true)
+                        "移动到最后" -> moveSingleResourceToEdge(resource.id, front = false)
                         "调整位置" -> enterSortingMode()
-                        "分类" -> showCategoryAssignmentDialog(resource)
+                        "分类夹" -> showCategoryAssignmentDialog(resource)
                         "导出" -> ResourceExportHelper.exportResources(
                             context = this@LibraryActivity,
                             scope = lifecycleScope,
@@ -835,31 +804,13 @@ class LibraryActivity : AppCompatActivity() {
         }
     }
 
-    private fun moveSingleResourceToFront(resource: ResourceEntity, selection: String) {
+    private fun moveSingleResourceToEdge(id: Long, front: Boolean) {
         lifecycleScope.launch {
             withContext(Dispatchers.IO) {
-                if (selection == "ALL") {
-                    database.resourceDao().moveResourcesToFront(listOf(resource.id))
-                } else {
-                    val catId = selection.toLongOrNull() ?: 0L
-                    database.resourceCategoryDao().moveResourcesToFrontInCategory(catId, listOf(resource.id))
-                }
+                database.resourceDao().moveSelectedResourcesToEdge(setOf(id), front)
             }
-            Toast.makeText(this@LibraryActivity, "已将此表情移动到最前", Toast.LENGTH_SHORT).show()
-        }
-    }
-
-    private fun moveSingleResourceToBack(resource: ResourceEntity, selection: String) {
-        lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                if (selection == "ALL") {
-                    database.resourceDao().moveResourcesToBack(listOf(resource.id))
-                } else {
-                    val catId = selection.toLongOrNull() ?: 0L
-                    database.resourceCategoryDao().moveResourcesToBackInCategory(catId, listOf(resource.id))
-                }
-            }
-            Toast.makeText(this@LibraryActivity, "已将此表情移动到最后", Toast.LENGTH_SHORT).show()
+            val position = if (front) "最前" else "最后"
+            Toast.makeText(this@LibraryActivity, "已将此表情移动到$position", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -902,8 +853,8 @@ class LibraryActivity : AppCompatActivity() {
             }
             if (allCats.isEmpty()) {
                 AlertDialog.Builder(this@LibraryActivity)
-                    .setTitle("分类")
-                    .setMessage("暂无任何自定义分类，请先在顶部「+」创建分类")
+                    .setTitle("分类夹")
+                    .setMessage("暂无任何自定义分类夹，请先在顶部「+」创建分类夹")
                     .setPositiveButton("确定", null)
                     .show()
                 return@launch

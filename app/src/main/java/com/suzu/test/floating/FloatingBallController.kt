@@ -1050,14 +1050,14 @@ class FloatingBallController internal constructor(
                             val dx = event.rawX - initialTouchX
                             val dy = event.rawY - initialTouchY
                             if (dy > swipeThreshold && abs(dy) > abs(dx) * 1.3f) {
-                                TestLog.i(MODULE, "下滑悬浮球触发，切换常用/收藏夹")
+                                TestLog.i(MODULE, "下滑悬浮球触发，切换常用/分类夹")
                                 TestImageIME.instance?.toggleFavoritesIfShowing()
                             }
                         } else if (isSwipedUp) {
                             val dx = event.rawX - initialTouchX
                             val dy = event.rawY - initialTouchY
                             if (dy < -swipeThreshold && abs(dy) > abs(dx) * 1.3f) {
-                                TestLog.i(MODULE, "上滑悬浮球触发，切换常用/收藏夹")
+                                TestLog.i(MODULE, "上滑悬浮球触发，切换常用/分类夹")
                                 TestImageIME.instance?.toggleFavoritesIfShowing()
                             }
                         } else {

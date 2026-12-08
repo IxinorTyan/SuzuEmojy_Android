@@ -4,28 +4,21 @@ import android.graphics.Canvas
 import androidx.recyclerview.widget.ItemTouchHelper
 import androidx.recyclerview.widget.RecyclerView
 import com.suzu.test.db.DatabaseProvider
-import com.suzu.test.db.entity.ResourceEntity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import java.util.Collections
 
 class LibraryDragHelper(
     private val scope: CoroutineScope,
     private val adapter: LibraryAdapter,
-    private val isDragAllowed: () -> Boolean,
-    private val isAllSelected: () -> Boolean,
-    private val getSelectedCategoryId: () -> Long?
+    private val isDragAllowed: () -> Boolean
 ) {
 
-    private var pendingOrderedIds: List<Long>? = null
+    private data class Move(val sourceId: Long, val anchorId: Long, val after: Boolean)
+    private var pendingMove: Move? = null
     lateinit var itemTouchHelper: ItemTouchHelper
         private set
-
-    fun updateItems(items: List<ResourceEntity>) {
-        // 由 ListAdapter 数据流驱动
-    }
 
     fun attachToRecyclerView(recyclerView: RecyclerView) {
         val callback = object : ItemTouchHelper.SimpleCallback(
@@ -48,10 +41,10 @@ class LibraryDragHelper(
                     return false
                 }
 
+                pendingMove = Move(currentList[fromPos].id, currentList[toPos].id, toPos > fromPos)
                 val newList = currentList.toMutableList().apply {
                     add(toPos, removeAt(fromPos))
                 }
-                pendingOrderedIds = newList.map { it.id }
                 adapter.submitList(newList)
                 return true
             }
@@ -61,28 +54,22 @@ class LibraryDragHelper(
             override fun onSelectedChanged(viewHolder: RecyclerView.ViewHolder?, actionState: Int) {
                 super.onSelectedChanged(viewHolder, actionState)
                 if (actionState == ItemTouchHelper.ACTION_STATE_DRAG) {
-                    pendingOrderedIds = null
+                    pendingMove = null
                     viewHolder?.itemView?.apply {
                         elevation = 16f
                         scaleX = 1.05f
                         scaleY = 1.05f
                     }
                 } else if (actionState == ItemTouchHelper.ACTION_STATE_IDLE) {
-                    val orderedIds = pendingOrderedIds
-                    pendingOrderedIds = null
-                    if (orderedIds != null && orderedIds.isNotEmpty()) {
+                    val move = pendingMove
+                    pendingMove = null
+                    if (move != null) {
                         val context = recyclerView.context
-                        val inAll = isAllSelected()
-                        val categoryId = getSelectedCategoryId()
 
                         scope.launch {
                             withContext(Dispatchers.IO) {
                                 val db = DatabaseProvider.getDatabase(context)
-                                if (inAll) {
-                                    db.resourceDao().reorderAll(orderedIds)
-                                } else if (categoryId != null && categoryId > 0) {
-                                    db.resourceCategoryDao().reorderResourcesInCategory(categoryId, orderedIds)
-                                }
+                                db.resourceDao().moveResourceAtAnchor(move.sourceId, move.anchorId, move.after)
                             }
                         }
                     }

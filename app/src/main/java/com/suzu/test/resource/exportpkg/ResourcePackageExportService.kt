@@ -61,7 +61,7 @@ class ResourcePackageExportService(
     ): PackageExportSummary {
         val packageBaseName = normalizePackageName(packageName)
         val exportAll = exportScope == PackageExportScope.ALL
-        require(exportAll || selectedCategoryIds.isNotEmpty()) { "请至少选择一个收藏夹" }
+        require(exportAll || selectedCategoryIds.isNotEmpty()) { "请至少选择一个分类夹" }
         val resourcesDir = File(context.filesDir, "resources")
         val resourceDao = database.resourceDao()
         val categoryDao = database.categoryDao()
@@ -77,6 +77,14 @@ class ResourcePackageExportService(
         val categoryIdToRef = exportCategories.mapIndexed { index, category ->
             category.id to (index + 1)
         }.toMap()
+        val preserveOrder = syncAssets == null
+        val categoryMemberships = if (preserveOrder) mutableMapOf<Long, MutableList<Int>>() else null
+        if (exportAll && categoryMemberships != null) {
+            relationDao.getAllRelationsForSync().forEach { relation ->
+                val ref = categoryIdToRef[relation.categoryId] ?: return@forEach
+                categoryMemberships.getOrPut(relation.resourceId) { mutableListOf() }.add(ref)
+            }
+        }
 
         val exportedResources = mutableListOf<ExportedResource>()
         val skipped = mutableListOf<JSONObject>()
@@ -87,12 +95,14 @@ class ResourcePackageExportService(
             resourceDao.getAllResourcesOrderedList()
         } else {
             val dedup = linkedMapOf<Long, ResourceEntity>()
-            selectedCategoryIds.forEach { categoryId ->
-                relationDao.getResourcesForCategoryList(categoryId).forEach { resource ->
+            exportCategories.forEach { category ->
+                val ref = categoryIdToRef.getValue(category.id)
+                relationDao.getResourcesForCategoryList(category.id).forEach { resource ->
                     dedup.putIfAbsent(resource.id, resource)
+                    categoryMemberships?.getOrPut(resource.id) { mutableListOf() }?.add(ref)
                 }
             }
-            dedup.values.sortedWith(compareBy<ResourceEntity> { it.sortOrder }.thenBy { it.id })
+            dedup.values.sortedWith(compareBy<ResourceEntity> { it.sortOrder }.thenByDescending { it.id })
         }
 
         val originals = WireOriginals.read(database)
@@ -100,7 +110,7 @@ class ResourcePackageExportService(
             .map { WireOriginals.asset(it, originals) }
         val totalResourcesCount = selectedResources.size
         val parallel = if (streaming) selectedResources.mapSyncFiles { resource ->
-            packResource(resource, resourcesDir, categoryIdToRef, relationDao)
+            packResource(resource, resourcesDir, categoryIdToRef, relationDao, categoryMemberships)
         } else null
         selectedResources.forEachIndexed { index, resource ->
             currentCoroutineContext().ensureActive()
@@ -108,7 +118,8 @@ class ResourcePackageExportService(
                 resource = resource,
                 resourcesDir = resourcesDir,
                 categoryIdToRef = categoryIdToRef,
-                relationDao = relationDao
+                relationDao = relationDao,
+                categoryMemberships = categoryMemberships
             )
             if (packed == null) {
                 skipped.add(
@@ -147,33 +158,34 @@ class ResourcePackageExportService(
             }
         }
 
+        val orderedResources = if (preserveOrder) exportedResources else exportedResources
+            .sortedWith(compareBy<ExportedResource> { it.createdAt }.thenBy { it.displayName }.thenBy { it.syncKey })
         val resourcesJson = JSONArray().apply {
-            exportedResources
-                .sortedWith(compareBy<ExportedResource> { it.createdAt }.thenBy { it.displayName }.thenBy { it.syncKey })
-                .forEach { item ->
-                    put(
-                        JSONObject()
-                            .put("sync_key", item.syncKey)
-                            .put("asset_path", item.assetPath)
-                            .put("asset_size", item.assetSize)
-                            .put("asset_sha256", item.assetSha256)
-                            .put("pixel_md5", item.pixelMd5)
-                            .put("file_md5", item.fileMd5)
-                            .put("format", item.format)
-                            .put("is_animated", item.isAnimated)
-                            .put("width", item.width)
-                            .put("height", item.height)
-                            .put("quality_score", item.qualityScore)
-                            .apply { if (exportAll) put("keywords", JSONArray(item.keywords)) }
-                            .put("created_at", item.createdAt)
-                            .put("display_name", item.displayName)
-                            .put("category_refs", JSONArray(item.categoryRefs))
-                    )
-                }
+            orderedResources.forEach { item ->
+                put(
+                    JSONObject()
+                        .put("sync_key", item.syncKey)
+                        .put("asset_path", item.assetPath)
+                        .put("asset_size", item.assetSize)
+                        .put("asset_sha256", item.assetSha256)
+                        .put("pixel_md5", item.pixelMd5)
+                        .put("file_md5", item.fileMd5)
+                        .put("format", item.format)
+                        .put("is_animated", item.isAnimated)
+                        .put("width", item.width)
+                        .put("height", item.height)
+                        .put("quality_score", item.qualityScore)
+                        .apply { if (exportAll) put("keywords", JSONArray(item.keywords)) }
+                        .put("created_at", item.createdAt)
+                        .put("display_name", item.displayName)
+                        .put("category_refs", JSONArray(item.categoryRefs))
+                )
+            }
         }
 
         val manifest = JSONObject()
             .put("format_version", 1)
+            .apply { if (preserveOrder) put("preserves_order", true) }
             .put("export_scope", if (exportAll) "all" else "categories")
             .put("includes_keywords", exportAll)
             .put("icon_assets", iconAssets.size)
@@ -231,7 +243,8 @@ class ResourcePackageExportService(
         resource: ResourceEntity,
         resourcesDir: File,
         categoryIdToRef: Map<Long, Int>,
-        relationDao: com.suzu.test.db.dao.ResourceCategoryDao
+        relationDao: com.suzu.test.db.dao.ResourceCategoryDao,
+        categoryMemberships: Map<Long, List<Int>>?
     ): ExportedResource? {
         val sourceFile = File(resourcesDir, resource.filename)
         if (!sourceFile.exists() || !sourceFile.isFile) return null
@@ -250,7 +263,8 @@ class ResourcePackageExportService(
             }
         }
 
-        val categoryRefs = relationDao.getCategoryIdsByResourceId(resource.id)
+        val categoryRefs = if (categoryMemberships != null) categoryMemberships[resource.id].orEmpty()
+        else relationDao.getCategoryIdsByResourceId(resource.id)
             .mapNotNull { categoryId -> categoryIdToRef[categoryId] }
             .distinct()
 

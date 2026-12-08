@@ -347,7 +347,7 @@ class ImportActivity : AppCompatActivity() {
             if (category != null) {
                 presetCategoryName = category.name
                 binding.tvTitle.text = "导入到「${category.name}」"
-                binding.tvSubtitle.text = "导入的表情将自动添加至此分类"
+                binding.tvSubtitle.text = "导入的表情将自动添加至此分类夹"
             } else {
                 presetCategoryId = null
             }
@@ -369,18 +369,18 @@ class ImportActivity : AppCompatActivity() {
         visibleCategories.forEach { category ->
             val action = when {
                 category.name == null -> "仅导入资源库"
-                category.alreadyExists -> "合并到已有分类"
-                else -> "新建分类"
+                category.alreadyExists -> "合并到已有分类夹"
+                else -> "新建分类夹"
             }
             CategoryRows.append(preview.rows, lifecycleScope,
-                CategoryRow(category.name ?: "不创建分类", category.iconPath, "${category.count} 张 · $action"))
+                CategoryRow(category.name ?: "不创建分类夹", category.iconPath, "${category.count} 张 · $action"))
         }
         preview.note.text = buildString {
             val remaining = selection.categories.size - visibleCategories.size
-            if (remaining > 0) append("另有 $remaining 个分类。\n\n")
-            append("按一级子文件夹创建分类，包含其下所有层级的图片；当前文件夹中的图片归入同名分类。空文件夹不创建分类。")
+            if (remaining > 0) append("另有 $remaining 个分类夹。\n\n")
+            append("按一级子目录创建分类夹，包含其下所有层级的图片；当前目录中的图片归入同名分类夹。空目录不创建分类夹。")
             if (!presetCategoryName.isNullOrBlank()) {
-                append("\n同时添加到「$presetCategoryName」分类。")
+                append("\n同时添加到「$presetCategoryName」分类夹。")
             }
             if (selection.unreadableDirectories.isNotEmpty()) {
                 append("\n\n")

@@ -25,7 +25,7 @@
             android:src="@drawable/ic_tab_dropdown_menu"
             android:scaleType="centerInside"
             android:padding="8dp"
-            android:contentDescription="展开收藏夹" />
+            android:contentDescription="展开分类夹" />
 
         <HorizontalScrollView
             android:id="@+id/hsvTabBar"

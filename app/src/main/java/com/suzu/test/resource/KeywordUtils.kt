@@ -118,7 +118,7 @@ object KeywordUtils {
     }
 
     /**
-     * 过滤并对结果排序：前缀命中优先于中间命中，其余维持 sortOrder ASC, id ASC
+     * 前缀命中优先，其余沿用图库顺序：sortOrder ASC, id DESC。
      */
     fun filterAndSort(
         resources: List<ResourceEntity>,
@@ -130,7 +130,7 @@ object KeywordUtils {
         if (query.isBlank()) {
             return resources.sortedWith(
                 compareBy<ResourceEntity> { it.sortOrder }
-                    .thenBy { it.id }
+                    .thenByDescending { it.id }
             )
         }
 
@@ -140,7 +140,7 @@ object KeywordUtils {
             .filter { matchesTerms(it, terms, mode, categoryMap?.get(it.id), searchScope) }
             .map { it to matchesTerms(it, terms, MatchMode.PREFIX, categoryMap?.get(it.id), searchScope) }
             .sortedWith(compareByDescending<Pair<ResourceEntity, Boolean>> { it.second }
-                .thenBy { it.first.sortOrder }.thenBy { it.first.id })
+                .thenBy { it.first.sortOrder }.thenByDescending { it.first.id })
             .map { it.first }
             .toList()
     }

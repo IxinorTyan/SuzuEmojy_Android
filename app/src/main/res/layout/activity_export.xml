@@ -91,7 +91,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
                 app:actionTitle="导出全部表情"
-                app:actionDetail="打包所有分类及全部表情图片为一个压缩包"
+                app:actionDetail="打包所有分类夹及全部表情图片为一个压缩包"
                 app:actionIcon="@drawable/ic_export_simple" />
 
             <!-- 2. 导出指定收藏夹卡片 -->
@@ -100,9 +100,18 @@
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginBottom="10dp"
-                app:actionTitle="导出指定收藏夹"
-                app:actionDetail="多选特定分类并仅导出对应的表情包"
+                app:actionTitle="导出指定分类夹"
+                app:actionDetail="将所选分类夹合并为一个资源包"
                 app:actionIcon="@drawable/ic_category_default" />
+
+            <com.suzu.test.ui.components.SuzuActionCard
+                android:id="@+id/btnExportSeparately"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="10dp"
+                app:actionTitle="按分类夹分别导出"
+                app:actionDetail="每个所选分类夹生成一个独立资源包"
+                app:actionIcon="@drawable/ic_export_simple" />
 
             <!-- 已选分类详情卡片 (条件展示) -->
             <com.google.android.material.card.MaterialCardView
@@ -136,7 +145,7 @@
                             android:layout_width="0dp"
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
-                            android:text="已选择分类"
+                            android:text="已选择分类夹"
                             android:textSize="13sp"
                             android:textStyle="bold"
                             android:textColor="@color/ui_ink" />

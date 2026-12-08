@@ -95,11 +95,11 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
     suspend fun cancelAndJoin() { job?.cancel(); job?.join() }
 
     fun scanFolder(uri: Uri) = start(clearPreviews = false) {
-        updateProgress("正在扫描文件夹…")
+        updateProgress("正在扫描目录…")
         val rootId = DocumentsContract.getTreeDocumentId(uri)
         val scan = FolderImageScanner { documentId -> queryDirectoryEntries(uri, documentId) }
             .scan(rootId, getDocumentDisplayName(uri, rootId)) { directories, images ->
-                updateProgress("已扫描 $directories 个文件夹，找到 $images 张图片…")
+                updateProgress("已扫描 $directories 个目录，找到 $images 张图片…")
             }
         val items = scan.images.map {
             FolderImportItem(DocumentsContract.buildDocumentUriUsingTree(uri, it.documentId), it.categoryName)
@@ -114,7 +114,7 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
             FolderImportCategory(name, count, alreadyExists = saved != null, iconPath = saved?.iconPath)
         }
         val warning = if (scan.unreadableDirectories.isNotEmpty()) {
-            "（有 ${scan.unreadableDirectories.size} 个子文件夹无法读取）"
+            "（有 ${scan.unreadableDirectories.size} 个子目录无法读取）"
         } else ""
         val message = if (items.isEmpty()) {
             "未找到可导入的图片$warning"
@@ -133,7 +133,7 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
     }
 
     fun clearFolderSelection() {
-        mutableState.update { it.copy(folderSelection = null, message = "已取消文件夹选择") }
+        mutableState.update { it.copy(folderSelection = null, message = "已取消目录选择") }
     }
 
     fun importZip(uri: Uri) = start {
@@ -254,10 +254,10 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
             currentCoroutineContext().ensureActive()
             val destination = if (attachedNames.isEmpty()) "" else {
                 val names = attachedNames.take(5).joinToString("") { "「$it」" }
-                if (attachedNames.size > 5) "（已归入${names}等 ${attachedNames.size} 个分类）"
+                if (attachedNames.size > 5) "（已归入${names}等 ${attachedNames.size} 个分类夹）"
                 else "（已归入$names）"
             }
-            val presetWarning = if (presetDeleted) "\n原目标分类已不存在，已跳过该分类。" else ""
+            val presetWarning = if (presetDeleted) "\n原目标分类夹已不存在，已跳过该分类夹。" else ""
             val scanWarning = formatUnreadableDirectories(unreadableDirectories)
             val summary = "新增 $successCount 张，重复 $duplicateCount 张，失败 $failCount 张$destination" +
                 presetWarning + if (scanWarning.isNotEmpty()) "\n$scanWarning" else ""
@@ -272,7 +272,7 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
                     try {
                         ImportCategoryIcons.assignMissing(app, database, attachedCategoryIds)
                     } catch (e: Exception) {
-                        TestLog.w(MODULE, "补充分类图标失败: ${e.message}")
+                        TestLog.w(MODULE, "补充分类夹图标失败: ${e.message}")
                     }
                 }
             }
@@ -326,7 +326,7 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
                 if (nameIndex == -1) null else it.getString(nameIndex)
             }
         } catch (e: Exception) {
-            TestLog.w(MODULE, "获取文件夹名称失败: ${e.message}")
+            TestLog.w(MODULE, "获取目录名称失败: ${e.message}")
             null
         }
     }

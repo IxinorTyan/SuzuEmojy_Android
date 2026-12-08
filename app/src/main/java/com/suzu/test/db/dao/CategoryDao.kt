@@ -21,6 +21,9 @@ interface CategoryDao {
     @Delete
     suspend fun deleteCategory(category: CategoryEntity)
 
+    @Delete
+    suspend fun deleteCategories(categories: List<CategoryEntity>): Int
+
     @Query("DELETE FROM categories WHERE id = :id")
     suspend fun deleteCategoryById(id: Long)
 

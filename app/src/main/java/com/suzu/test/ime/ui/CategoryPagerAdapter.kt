@@ -236,7 +236,7 @@ class CategoryPagerAdapter(
                     "SEARCH" -> "未找到相关表情"
                     "RECENT" -> "还没有发送记录"
                     "ALL" -> "资源库为空，请在 App 内导入表情"
-                    else -> "该分类暂无图片"
+                    else -> "该分类夹暂无图片"
                 }
             } else {
                 binding.tvPageEmptyHint.visibility = View.GONE

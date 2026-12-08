@@ -74,7 +74,7 @@ class ExchangeUiTest {
                 val folder = activity.findViewById<View>(R.id.btnPickFromFolder)
                 val title = folder.findViewById<TextView>(R.id.actionTitle)
                 val icon = folder.findViewById<ImageView>(R.id.actionIcon)
-                assertEquals("从文件夹批量导入", title.text.toString())
+                assertEquals("从目录批量导入", title.text.toString())
                 assertEquals(activity.getColor(R.color.ui_accent), icon.imageTintList?.defaultColor)
             }
         }
@@ -85,7 +85,7 @@ class ExchangeUiTest {
             var result: Set<Long>? = null
             lateinit var picker: AlertDialog
             scenario.onActivity { activity ->
-                picker = CategoryRows.pickMany(activity, activity.lifecycleScope, "导出指定收藏夹", listOf(
+                picker = CategoryRows.pickMany(activity, activity.lifecycleScope, "导出指定分类夹", listOf(
                     CategoryEntity(id = 7, name = "默认收藏夹"),
                     CategoryEntity(id = 9, name = "自定义收藏夹", iconPath = "text:⭐")
                 ), positive = "继续", requireSelection = true) { result = it }

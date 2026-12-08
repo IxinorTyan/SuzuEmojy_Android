@@ -1,0 +1,114 @@
+package com.suzu.test
+
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.net.Uri
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.suzu.test.db.SuzuDatabase
+import com.suzu.test.db.entity.CategoryEntity
+import com.suzu.test.db.entity.ResourceCategoryEntity
+import com.suzu.test.resource.ResourceImportService
+import com.suzu.test.resource.exportpkg.ResourcePackageExportService
+import com.suzu.test.resource.importpkg.ResourcePackageImportService
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class PackageOrderTest {
+    private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun restoresSidebarAndSharedGalleryOrderFromAllAndSingleFolderPacks() = runBlocking<Unit> {
+        val source = newLibrary()
+        val restored = newLibrary()
+        val single = newLibrary()
+        val allZip = File.createTempFile("package-order-all-", ".zip", context.cacheDir)
+        val singleZip = File.createTempFile("package-order-one-", ".zip", context.cacheDir)
+        try {
+            val sourceImport = ResourceImportService(context, source)
+            val red = sourceImport.import(png(Color.RED))
+            val green = sourceImport.import(png(Color.GREEN))
+            val blue = sourceImport.import(png(Color.BLUE))
+            val galleryOrder = listOf(blue, red, green)
+            val zLegacyOrder = listOf(green, red)
+            val aLegacyOrder = listOf(red, blue, green)
+            val expectedZ = listOf(red, green).map { it.syncKey }
+            source.resourceDao().reorderAll(galleryOrder.map { it.resourceId })
+            val a = source.categoryDao().insertCategory(CategoryEntity(name = "A 分类", sortOrder = 2))
+            val z = source.categoryDao().insertCategory(CategoryEntity(name = "Z 分类", sortOrder = 1))
+            source.categoryDao().insertCategory(CategoryEntity(name = "空分类", sortOrder = 0))
+            zLegacyOrder.forEachIndexed { i, item -> source.resourceCategoryDao().addResourceToCategory(ResourceCategoryEntity(item.resourceId, z, i)) }
+            aLegacyOrder.forEachIndexed { i, item -> source.resourceCategoryDao().addResourceToCategory(ResourceCategoryEntity(item.resourceId, a, i)) }
+            assertEquals(expectedZ, members(source, z))
+            assertEquals(expectedZ, source.resourceDao().getFilteredResourcesFlow(0, 0, 0, z).first().map { it.syncKey })
+            assertEquals(expectedZ, source.resourceCategoryDao().getResourcesForCategory(z).first().map { it.syncKey })
+
+            // Old libraries can have several rows with the same sort value. The
+            // previous All gallery displayed later IDs first in that case.
+            source.resourceDao().updateSortOrder(blue.resourceId, 0)
+            source.resourceDao().updateSortOrder(red.resourceId, 0)
+            assertEquals(galleryOrder.map { it.resourceId }, source.resourceDao().getOrderedResourceIds())
+
+            ResourcePackageExportService(context, source).apply {
+                exportToZip(Uri.fromFile(allZip), "all")
+                exportToZip(Uri.fromFile(singleZip), "one", listOf(z))
+            }
+            val local = ResourceImportService(context, restored).import(png(Color.YELLOW))
+            val restoredImport = ResourcePackageImportService(context, restored, ResourceImportService(context, restored))
+            restoredImport.importFromZip(Uri.fromFile(allZip)) { _, _, _ -> }
+            // Re-importing a package must not promote duplicates or change the library's order.
+            restoredImport.importFromZip(Uri.fromFile(allZip)) { _, _, _ -> }
+            val categories = restored.categoryDao().getAllCategories()
+            assertEquals(listOf("空分类", "Z 分类", "A 分类"), categories.map { it.name })
+            assertEquals(listOf(local.syncKey) + galleryOrder.map { it.syncKey }, restored.resourceDao().getAllResourcesOrderedList().map { it.syncKey })
+            assertEquals(emptyList<String>(), members(restored, categories[0].id))
+            assertEquals(expectedZ, members(restored, categories[1].id))
+            assertEquals(galleryOrder.map { it.syncKey }, members(restored, categories[2].id))
+
+            val singleImport = ResourcePackageImportService(context, single, ResourceImportService(context, single))
+            singleImport.importFromZip(Uri.fromFile(singleZip)) { _, _, _ -> }
+            assertEquals(listOf("Z 分类"), single.categoryDao().getAllCategories().map { it.name })
+            assertEquals(expectedZ, single.resourceDao().getAllResourcesOrderedList().map { it.syncKey })
+
+            val dao = source.resourceDao()
+            val beforeRelations = source.resourceCategoryDao().getAllRelationsForSync()
+            dao.reorderAll(listOf(red.resourceId, blue.resourceId, green.resourceId))
+            dao.moveResourceAtAnchor(red.resourceId, green.resourceId, after = true)
+            assertEquals(listOf(blue.resourceId, green.resourceId, red.resourceId), dao.getOrderedResourceIds())
+            assertEquals(listOf(green.syncKey, red.syncKey), members(source, z))
+            assertEquals(2, dao.moveSelectedResourcesToEdge(setOf(red.resourceId, blue.resourceId), front = true))
+            assertEquals(listOf(blue.resourceId, red.resourceId, green.resourceId), dao.getOrderedResourceIds())
+            assertEquals(2, dao.moveSelectedResourcesToEdge(setOf(green.resourceId, blue.resourceId), front = false))
+            assertEquals(listOf(red.resourceId, blue.resourceId, green.resourceId), dao.getOrderedResourceIds())
+            assertEquals(beforeRelations, source.resourceCategoryDao().getAllRelationsForSync())
+        } finally {
+            listOf(source, restored, single).forEach { database ->
+                database.resourceDao().getAllResourcesOrderedList().forEach { File(context.filesDir, "resources/${it.filename}").delete() }
+                database.close()
+            }
+            allZip.delete()
+            singleZip.delete()
+        }
+    }
+
+    private fun newLibrary() = Room.inMemoryDatabaseBuilder(context, SuzuDatabase::class.java).build()
+
+    private suspend fun members(database: SuzuDatabase, category: Long) =
+        database.resourceCategoryDao().getResourcesForCategoryList(category).map { it.syncKey }
+
+    private fun png(color: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(color)
+        return ByteArrayOutputStream().use { output ->
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, output)
+            bitmap.recycle()
+            output.toByteArray()
+        }
+    }
+}

@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ResourceDao {
 
-    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id ASC LIMIT :limit")
+    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC LIMIT :limit")
     suspend fun getThumbnailPreloadResources(limit: Int): List<ResourceEntity>
 
     @Insert(onConflict = OnConflictStrategy.ABORT)
@@ -59,11 +59,14 @@ interface ResourceDao {
     @Query("UPDATE resources SET width = :width, height = :height WHERE id = :id AND filename = :filename")
     suspend fun updateDimensions(id: Long, filename: String, width: Int, height: Int)
 
-    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id ASC")
+    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC")
     fun getAllResourcesOrdered(): Flow<List<ResourceEntity>>
 
-    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id ASC")
+    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC")
     suspend fun getAllResourcesOrderedList(): List<ResourceEntity>
+
+    @Query("SELECT id FROM resources ORDER BY sort_order ASC, id DESC")
+    suspend fun getOrderedResourceIds(): List<Long>
 
     @Query("SELECT * FROM resources ORDER BY created_at DESC, id DESC")
     fun getAllResourcesFlow(): Flow<List<ResourceEntity>>
@@ -132,6 +135,26 @@ interface ResourceDao {
     }
 
     @androidx.room.Transaction
+    suspend fun moveResourceAtAnchor(sourceId: Long, anchorId: Long, after: Boolean) {
+        val current = getOrderedResourceIds()
+        val order = current.toMutableList()
+        if (sourceId == anchorId || anchorId !in order || !order.remove(sourceId)) return
+        order.add(order.indexOf(anchorId) + if (after) 1 else 0, sourceId)
+        if (order != current) reorderAll(order)
+    }
+
+    @androidx.room.Transaction
+    suspend fun moveSelectedResourcesToEdge(selectedIds: Set<Long>, front: Boolean): Int {
+        val current = getOrderedResourceIds()
+        val (selected, remaining) = current.partition { it in selectedIds }
+        val order = if (front) selected + remaining else remaining + selected
+        if (order != current) {
+            if (front) moveResourcesToFront(selected) else moveResourcesToBack(selected)
+        }
+        return selected.size
+    }
+
+    @androidx.room.Transaction
     suspend fun moveResourcesToFront(ids: List<Long>): Int {
         if (ids.isEmpty()) return 0
         val baseSort = (getMinSortOrder() ?: 0) - ids.size
@@ -154,14 +177,14 @@ interface ResourceDao {
     @Query("""
         SELECT * FROM resources 
         WHERE lower(keywords) LIKE '%' || :kw || '%'
-        ORDER BY sort_order ASC, id ASC
+        ORDER BY sort_order ASC, id DESC
     """)
     fun searchResourcesSubstring(kw: String): Flow<List<ResourceEntity>>
 
     @Query("""
         SELECT * FROM resources 
         WHERE lower(keywords) LIKE :kw || '%' OR lower(keywords) LIKE '% ' || :kw || '%'
-        ORDER BY sort_order ASC, id ASC
+        ORDER BY sort_order ASC, id DESC
     """)
     fun searchResourcesPrefix(kw: String): Flow<List<ResourceEntity>>
 
@@ -178,7 +201,7 @@ interface ResourceDao {
         SELECT r.* FROM resources r
         INNER JOIN resource_categories rc ON r.id = rc.resource_id
         WHERE rc.category_id = :categoryId
-        ORDER BY rc.sort_order ASC, rc.added_at DESC
+        ORDER BY r.sort_order ASC, r.id DESC
     """)
     fun getResourcesByCategoryIdFlow(categoryId: Long): Flow<List<ResourceEntity>>
 
@@ -208,17 +231,7 @@ interface ResourceDao {
                          OR (:anim = 2 AND r.filename NOT LIKE '%.gif'))
           AND (:catId = 0 OR EXISTS(
               SELECT 1 FROM resource_categories rc2 WHERE rc2.resource_id = r.id AND rc2.category_id = :catId))
-        ORDER BY
-          CASE WHEN :catId > 0 THEN (SELECT rc.sort_order FROM resource_categories rc
-                WHERE rc.resource_id = r.id AND rc.category_id = :catId)
-               ELSE r.sort_order END IS NULL ASC,
-          CASE WHEN :catId > 0 THEN (SELECT rc.sort_order FROM resource_categories rc
-                WHERE rc.resource_id = r.id AND rc.category_id = :catId)
-               ELSE r.sort_order END ASC,
-          CASE WHEN :catId > 0 THEN (SELECT rc.added_at FROM resource_categories rc
-                WHERE rc.resource_id = r.id AND rc.category_id = :catId)
-               ELSE r.id END DESC,
-          r.id ASC
+        ORDER BY r.sort_order ASC, r.id DESC
     """)
     fun getFilteredResourcesFlow(noKw: Int, noCat: Int, anim: Int, catId: Long): Flow<List<ResourceEntity>>
 }

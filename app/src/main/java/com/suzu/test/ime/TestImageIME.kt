@@ -104,10 +104,10 @@ class TestImageIME : InputMethodService() {
     private fun destroySearchCategory() {
         if (com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value != null) {
             if (com.suzu.test.floating.ImeSearchStateHolder.isSearchLaunching()) {
-                TestLog.i(MODULE, "处于搜索拉起保护期内，跳过销毁临时搜索分类")
+                TestLog.i(MODULE, "处于搜索拉起保护期内，跳过销毁临时搜索分类夹")
                 return
             }
-            TestLog.i(MODULE, "收起自研 IME，直接销毁临时搜索分类")
+            TestLog.i(MODULE, "收起自研 IME，直接销毁临时搜索分类夹")
             com.suzu.test.floating.ImeSearchStateHolder.clearSearch()
         }
     }
@@ -474,13 +474,13 @@ class TestImageIME : InputMethodService() {
                 headerBar.removeView(dropdownBtn)
                 val newExitIndex = headerBar.indexOfChild(exitBtn)
                 headerBar.addView(dropdownBtn, newExitIndex)
-                TestLog.i(MODULE, "调整展开收藏夹按钮位置为右上角(收起左侧)")
+                TestLog.i(MODULE, "调整展开分类夹按钮位置为右上角(收起左侧)")
             }
         } else {
             if (currentIndex != 0) {
                 headerBar.removeView(dropdownBtn)
                 headerBar.addView(dropdownBtn, 0)
-                TestLog.i(MODULE, "调整展开收藏夹按钮位置为左上角")
+                TestLog.i(MODULE, "调整展开分类夹按钮位置为左上角")
             }
         }
     }

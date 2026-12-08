@@ -28,7 +28,6 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.InputStream
-import java.util.LinkedHashSet
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipInputStream
@@ -158,15 +157,17 @@ class ResourcePackageImportService(
                 val categories = parseCategories(catalog.optJSONArray("categories"))
                 val categoryRefToName = categories.associate { it.ref to it.name }
                 val includeKeywords = manifest.optString("export_scope") != "categories" && manifest.optBoolean("includes_keywords", true)
-                val resources = parseResources(catalog.optJSONArray("resources"), includeKeywords)
+                val preserveOrder = receivedFile == null && manifest.optBoolean("preserves_order")
+                val resources = parseResources(catalog.optJSONArray("resources"), includeKeywords, preserveOrder)
 
                 if (resources.isEmpty() && categories.isEmpty()) {
                     throw IllegalArgumentException("资源包中没有可导入的资源")
                 }
 
                 val records = mutableListOf<ImportItemRecord>()
-                val categoryNameToResourceIds = linkedMapOf<String, MutableSet<Long>>()
-                val touchedCategoryNames = LinkedHashSet<String>()
+                val categoryNameToResourceIds = linkedMapOf<String, MutableMap<Long, Int>>()
+                if (receivedFile == null) categories.forEach { categoryNameToResourceIds.getOrPut(it.name) { linkedMapOf() } }
+                val importedIds = mutableListOf<Long>()
 
                 var successCount = 0
                 var duplicateCount = 0
@@ -224,8 +225,11 @@ class ResourcePackageImportService(
                     }
 
                     try {
-                        val result = if (receivedFile == null) resourceImportService.import(assetBytes)
-                            else resourceImportService.importSynced(assetBytes, resource.syncKey)
+                        val result = when {
+                            receivedFile != null -> resourceImportService.importSynced(assetBytes, resource.syncKey)
+                            preserveOrder -> resourceImportService.importFromOrderedPackage(assetBytes)
+                            else -> resourceImportService.import(assetBytes)
+                        }
                         val resourceId = result.resourceId
                         if (resource.keywords.isNotBlank()) {
                             database.withTransaction {
@@ -251,6 +255,7 @@ class ResourcePackageImportService(
                             )
                         } else {
                             successCount++
+                            if (preserveOrder) importedIds.add(resourceId)
                             records.add(
                                 ImportItemRecord(
                                     sourceUri = packageUri,
@@ -266,16 +271,11 @@ class ResourcePackageImportService(
                             )
                         }
 
-                        val categoryNames = resource.categoryRefs
-                            .mapNotNull { categoryRefToName[it] }
-                            .map { it.trim() }
-                            .filter { it.isNotEmpty() }
-
-                        for (categoryName in categoryNames) {
-                            touchedCategoryNames.add(categoryName)
-                            categoryNameToResourceIds
-                                .getOrPut(categoryName) { linkedSetOf() }
-                                .add(resourceId)
+                        for (ref in resource.categoryRefs) {
+                            val name = categoryRefToName[ref] ?: continue
+                            val members = categoryNameToResourceIds.getOrPut(name) { linkedMapOf() }
+                            val position = resource.categoryOrders[ref] ?: index
+                            members[resourceId] = minOf(members[resourceId] ?: position, position)
                         }
                     } catch (e: CancellationException) {
                         throw e
@@ -309,8 +309,7 @@ class ResourcePackageImportService(
                 val categoryIcons = linkedMapOf<String, String>()
                 for (category in categories) {
                     ensureActive()
-                    categoryNameToResourceIds.getOrPut(category.name) { linkedSetOf() }
-                    touchedCategoryNames.add(category.name)
+                    categoryNameToResourceIds.getOrPut(category.name) { linkedMapOf() }
                     val existing = database.categoryDao().getCategoryByName(category.name)
                     if (PackageIcons.isValid(context, database, existing?.iconPath)) continue
                     try {
@@ -320,7 +319,10 @@ class ResourcePackageImportService(
                         warnings.add("${category.name}: 图标已跳过 (${e.message})")
                     }
                 }
-                attachCategories(categoryNameToResourceIds, categoryIcons)
+                database.withTransaction {
+                    if (preserveOrder) database.resourceDao().moveResourcesToBack(importedIds)
+                    attachCategories(categoryNameToResourceIds, categoryIcons, preserveOrder)
+                }
 
                 importCompleted = true
                 PackageImportExecutionResult(
@@ -329,7 +331,7 @@ class ResourcePackageImportService(
                         successCount = successCount,
                         duplicateCount = duplicateCount,
                         failCount = failCount,
-                        attachedCategoryNames = touchedCategoryNames.toList(),
+                        attachedCategoryNames = categoryNameToResourceIds.keys.toList(),
                         warnings = warnings
                     )
                 )
@@ -372,49 +374,33 @@ class ResourcePackageImportService(
         }
     }
 
-    private suspend fun attachCategories(categoryNameToResourceIds: Map<String, Set<Long>>, icons: Map<String, String>) {
-        if (categoryNameToResourceIds.isEmpty()) return
+    private suspend fun attachCategories(categoryNameToResourceIds: Map<String, Map<Long, Int>>, icons: Map<String, String>, preserveOrder: Boolean) {
+        val categoryDao = database.categoryDao()
+        val resourceCategoryDao = database.resourceCategoryDao()
 
-        database.withTransaction {
-            val categoryDao = database.categoryDao()
-            val resourceCategoryDao = database.resourceCategoryDao()
-
-            for ((categoryName, resourceIds) in categoryNameToResourceIds) {
-                val existing = categoryDao.getCategoryByName(categoryName)
-                val categoryId = if (existing != null) {
-                    val icon = icons[categoryName]
-                    if (icon != null && !PackageIcons.isValid(context, database, existing.iconPath)) {
-                        categoryDao.updateCategory(existing.copy(iconPath = icon))
-                    }
-                    existing.id
-                } else {
-                    val maxSort = categoryDao.getMaxSortOrder() ?: 0
-                    categoryDao.insertCategory(
-                        CategoryEntity(
-                            name = categoryName,
-                            iconPath = icons[categoryName],
-                            sortOrder = maxSort + 1
-                        )
-                    )
+        for ((categoryName, resourceIds) in categoryNameToResourceIds) {
+            val existing = categoryDao.getCategoryByName(categoryName)
+            val categoryId = if (existing != null) {
+                val icon = icons[categoryName]
+                if (icon != null && !PackageIcons.isValid(context, database, existing.iconPath)) {
+                    categoryDao.updateCategory(existing.copy(iconPath = icon))
                 }
-
-                val now = System.currentTimeMillis()
-                var minSort = resourceCategoryDao.getMinSortOrderForCategory(categoryId) ?: 0
-                for (resourceId in resourceIds.distinct()) {
-                    minSort--
-                    resourceCategoryDao.addResourceToCategory(
-                        ResourceCategoryEntity(
-                            resourceId = resourceId,
-                            categoryId = categoryId,
-                            sortOrder = minSort,
-                            addedAt = now
-                        )
-                    )
-                }
-                // Package/local custom icons win; otherwise use the first image in the
-                // category's final display order, including already-existing members.
-                ImportCategoryIcons.assignMissing(context, database, listOf(categoryId))
+                existing.id
+            } else {
+                val maxSort = categoryDao.getMaxSortOrder() ?: 0
+                categoryDao.insertCategory(CategoryEntity(name = categoryName, iconPath = icons[categoryName], sortOrder = maxSort + 1))
             }
+
+            val now = System.currentTimeMillis()
+            var sort = if (preserveOrder) resourceCategoryDao.getMaxSortOrderForCategory(categoryId) ?: 0
+                else resourceCategoryDao.getMinSortOrderForCategory(categoryId) ?: 0
+            val members = if (preserveOrder) resourceIds.entries.sortedBy { it.value }.map { it.key } else resourceIds.keys
+            for (resourceId in members) {
+                sort += if (preserveOrder) 1 else -1
+                resourceCategoryDao.addResourceToCategory(ResourceCategoryEntity(resourceId, categoryId, sort, now))
+            }
+            // Use the final display order when a category needs a default icon.
+            ImportCategoryIcons.assignMissing(context, database, listOf(categoryId))
         }
     }
 
@@ -453,14 +439,14 @@ class ResourcePackageImportService(
             val ref = obj.optInt("ref", -1)
             val name = obj.optString("name").trim()
             if (ref > 0 && name.isNotEmpty()) {
-                require(seenRefs.add(ref)) { "收藏夹引用重复" }
+                require(seenRefs.add(ref)) { "分类夹引用重复" }
                 result.add(CatalogCategory(ref = ref, name = name, icon = obj.optJSONObject("icon")))
             }
         }
         return result
     }
 
-    private fun parseResources(array: JSONArray?, includeKeywords: Boolean): List<CatalogResource> {
+    private fun parseResources(array: JSONArray?, includeKeywords: Boolean, preserveOrder: Boolean): List<CatalogResource> {
         if (array == null) return emptyList()
         val result = mutableListOf<CatalogResource>()
         for (i in 0 until array.length()) {
@@ -483,7 +469,10 @@ class ResourcePackageImportService(
                         assetPath = assetPath,
                         displayName = displayName,
                         keywords = if (includeKeywords) parseKeywords(obj) else "",
-                        categoryRefs = refs
+                        categoryRefs = refs,
+                        categoryOrders = if (preserveOrder) obj.optJSONObject("category_orders")?.let { orders ->
+                            refs.mapNotNull { ref -> orders.optInt(ref.toString(), -1).takeIf { it >= 0 }?.let { ref to it } }.toMap()
+                        }.orEmpty() else emptyMap()
                     )
                 )
             }
@@ -502,7 +491,8 @@ class ResourcePackageImportService(
         val assetPath: String,
         val displayName: String,
         val keywords: String,
-        val categoryRefs: List<Int>
+        val categoryRefs: List<Int>,
+        val categoryOrders: Map<Int, Int>
     )
 
     private fun parseKeywords(obj: JSONObject): String {

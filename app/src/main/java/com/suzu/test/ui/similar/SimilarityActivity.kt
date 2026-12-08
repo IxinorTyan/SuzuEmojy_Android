@@ -140,7 +140,7 @@ class SimilarityActivity : AppCompatActivity() {
         if (selected.isEmpty() || state.busy || state.deleting) return
         AlertDialog.Builder(this)
             .setTitle("删除所选图片")
-            .setMessage("将从资源库及所有相关分类中永久删除所选的 ${selected.size} 张图片，此操作不可恢复。\n疑似相似不代表内容相同，请确认已逐张比较。")
+            .setMessage("将从资源库及所有相关分类夹中永久删除所选的 ${selected.size} 张图片，此操作不可恢复。\n疑似相似不代表内容相同，请确认已逐张比较。")
             .setNegativeButton("取消", null)
             .setPositiveButton("删除") { _, _ ->
                 if (!model.beginDeletion()) return@setPositiveButton

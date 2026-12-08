@@ -152,7 +152,7 @@ class BatchOperationsTest {
     }
 
     @Test
-    fun testMoveResourcesToFrontInCategory() = runBlocking {
+    fun testCategoryReflectsMoveToFrontInSharedOrder() = runBlocking {
         val catId = db.categoryDao().insertCategory(CategoryEntity(name = "测试组", sortOrder = 0))
 
         val id1 = db.resourceDao().insert(
@@ -167,16 +167,14 @@ class BatchOperationsTest {
 
         db.resourceCategoryDao().addResourcesToCategoryBatch(listOf(id1, id2, id3), catId)
 
-        // 将 id3 和 id2 移动到该分类最前
-        val count = db.resourceCategoryDao().moveResourcesToFrontInCategory(catId, listOf(id3, id2))
+        val count = db.resourceDao().moveSelectedResourcesToEdge(setOf(id3, id2), front = true)
         assertEquals(2, count)
 
         val catList = db.resourceCategoryDao().getResourcesForCategory(catId).first()
-        assertEquals(listOf(id3, id2, id1), catList.map { it.id })
+        assertEquals(listOf(id2, id3, id1), catList.map { it.id })
 
-        // 验证全局主库资源不受分类内置顶影响
         val globalList = db.resourceDao().getAllResourcesOrdered().first()
-        assertEquals(3, globalList.size)
+        assertEquals(catList.map { it.id }, globalList.map { it.id })
     }
 
     @Test
@@ -200,7 +198,7 @@ class BatchOperationsTest {
     }
 
     @Test
-    fun testMoveResourcesToBackInCategory() = runBlocking {
+    fun testCategoryReflectsMoveToBackInSharedOrder() = runBlocking {
         val catId = db.categoryDao().insertCategory(CategoryEntity(name = "测试组", sortOrder = 0))
 
         val id1 = db.resourceDao().insert(
@@ -215,8 +213,7 @@ class BatchOperationsTest {
 
         db.resourceCategoryDao().addResourcesToCategoryBatch(listOf(id1, id2, id3), catId)
 
-        // 将 id1 和 id2 移动到该分类最后
-        val count = db.resourceCategoryDao().moveResourcesToBackInCategory(catId, listOf(id1, id2))
+        val count = db.resourceDao().moveSelectedResourcesToEdge(setOf(id2, id1), front = false)
         assertEquals(2, count)
 
         val catList = db.resourceCategoryDao().getResourcesForCategory(catId).first()

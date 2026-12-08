@@ -79,7 +79,7 @@ class ImeTabDropdownController(
     fun setExpanded(expanded: Boolean) {
         panel.visibility = if (expanded) View.VISIBLE else View.GONE
         button.setImageResource(KeyboardConfig.getDropdownIconRes(context))
-        button.contentDescription = "展开收藏夹"
+        button.contentDescription = "展开分类夹"
         if (expanded) render()
     }
 
