@@ -7,6 +7,7 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
+import android.widget.ArrayAdapter
 import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -769,7 +770,7 @@ class LibraryActivity : AppCompatActivity() {
             } else null
 
             val actions = mutableListOf<String>()
-            actions.add("分享")
+            actions.add(ResourceShareHelper.shareLabel(this@LibraryActivity))
             actions.add("编辑关键词")
             actions.add("移动到最前")
             actions.add("移动到最后")
@@ -781,11 +782,12 @@ class LibraryActivity : AppCompatActivity() {
             }
             actions.add("删除")
 
-            AlertDialog.Builder(this@LibraryActivity)
+            val actionAdapter = ArrayAdapter(this@LibraryActivity, android.R.layout.select_dialog_item, actions)
+            val dialog = AlertDialog.Builder(this@LibraryActivity)
                 .setTitle(resource.filename)
-                .setItems(actions.toTypedArray()) { _, which ->
+                .setAdapter(actionAdapter) { _, which ->
                     when (actions[which]) {
-                        "分享" -> ResourceShareHelper.share(this@LibraryActivity, resource)
+                        actions[0] -> ResourceShareHelper.share(this@LibraryActivity, resource)
                         "编辑关键词" -> showEditKeywordsDialog(resource)
                         "移动到最前" -> moveSingleResourceToEdge(resource.id, front = true)
                         "移动到最后" -> moveSingleResourceToEdge(resource.id, front = false)
@@ -801,6 +803,13 @@ class LibraryActivity : AppCompatActivity() {
                         else -> selection.toLongOrNull()?.let { setResourceAsCategoryIcon(it, resource.id) }
                     }
                 }.show()
+            dialog.listView.setOnItemLongClickListener { _, _, position, _ ->
+                if (position != 0) return@setOnItemLongClickListener false
+                ResourceShareHelper.toggleFormat(this@LibraryActivity)
+                actions[0] = ResourceShareHelper.shareLabel(this@LibraryActivity)
+                actionAdapter.notifyDataSetChanged()
+                true
+            }
         }
     }
 

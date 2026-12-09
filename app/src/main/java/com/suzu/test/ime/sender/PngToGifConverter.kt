@@ -31,7 +31,7 @@ object PngToGifConverter {
     )
 
     /** 检查完整 GIF89a 结构、单帧和尺寸；编码后还会执行 Bitmap 解码。 */
-    fun isValidGif(file: File?): Boolean {
+    fun isValidGif(file: File?, maxPixelCount: Int = MAX_PIXEL_COUNT): Boolean {
         if (file == null || !file.isFile || file.length() < 14) return false
         return try {
             val bytes = file.readBytes()
@@ -41,7 +41,7 @@ object PngToGifConverter {
             val header = try { parser.setData(bytes).parseHeader() } finally { parser.clear() }
             header.status == 0 && header.numFrames == 1 &&
                 header.width > 0 && header.height > 0 &&
-                header.width.toLong() * header.height <= MAX_PIXEL_COUNT
+                header.width.toLong() * header.height <= maxPixelCount
         } catch (e: Exception) {
             false
         }
@@ -53,7 +53,11 @@ object PngToGifConverter {
      * @param outputFile 目标文件
      * @return 转换成功且校验通过返回 true，否则返回 false（调用方可降级发原图）
      */
-    fun convertPngToGif(inputStreamProvider: () -> InputStream?, outputFile: File): Boolean {
+    fun convertPngToGif(
+        inputStreamProvider: () -> InputStream?,
+        outputFile: File,
+        maxPixelCount: Int = MAX_PIXEL_COUNT
+    ): Boolean {
         val startedAt = System.nanoTime()
         try {
             // 1. inJustDecodeBounds 预检尺寸
@@ -75,8 +79,8 @@ object PngToGifConverter {
             }
 
             val pixelCount = width.toLong() * height.toLong()
-            if (pixelCount > MAX_PIXEL_COUNT) {
-                TestLog.i(MODULE, "源图像素数 $pixelCount 超过上限 $MAX_PIXEL_COUNT，跳过转换直接降级原图")
+            if (pixelCount > maxPixelCount) {
+                TestLog.i(MODULE, "源图像素数 $pixelCount 超过上限 $maxPixelCount，跳过转换直接降级原图")
                 return false
             }
 
@@ -139,7 +143,7 @@ object PngToGifConverter {
             }
 
             // 5. 产物校验
-            val decoded = if (isValidGif(tempOutFile)) BitmapFactory.decodeFile(tempOutFile.absolutePath) else null
+            val decoded = if (isValidGif(tempOutFile, maxPixelCount)) BitmapFactory.decodeFile(tempOutFile.absolutePath) else null
             val decodedCorrectly = decoded != null && decoded.width == w && decoded.height == h
             decoded?.recycle()
             if (decodedCorrectly) {
@@ -147,7 +151,7 @@ object PngToGifConverter {
                     outputFile.delete()
                 }
                 val renameOk = tempOutFile.renameTo(outputFile)
-                if (renameOk && isValidGif(outputFile)) {
+                if (renameOk && isValidGif(outputFile, maxPixelCount)) {
                     TestLog.i(MODULE, "PNG 成功转换为单帧 GIF: ${outputFile.name}, size=${outputFile.length()} bytes, elapsedMs=${(System.nanoTime() - startedAt) / 1_000_000}")
                     return true
                 } else {

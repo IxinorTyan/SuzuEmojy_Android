@@ -21,6 +21,7 @@ import com.suzu.test.ime.config.KeyboardConfig
 import com.suzu.test.ime.diag.DebugSendTestConfig
 import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.log.TestLog
+import com.suzu.test.share.SharePreferences
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -443,7 +444,7 @@ class ImageSender(private val context: Context) {
             val resolved = baseIntent.resolveActivity(packageManager)
                 ?: throw IllegalStateException("没有可处理图片分享的 Activity: $targetPkg")
             val launchIntent = if (useSystemChooser) {
-                Intent.createChooser(baseIntent, "选择分享应用").apply {
+                SharePreferences.launchIntent(context, baseIntent).apply {
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
             } else {
@@ -456,12 +457,12 @@ class ImageSender(private val context: Context) {
             context.startActivity(launchIntent)
             val entry = resolved.className
             record.branch = if (useSystemChooser) {
-                "系统分享选择器"
+                if (SharePreferences.targetPackage(context) == null) "系统分享选择器" else "默认应用分享"
             } else {
                 "H1β 直发 -> 通道B 发送给朋友/好友"
             }
             record.commandName = if (useSystemChooser) {
-                "Intent.createChooser(ACTION_SEND)"
+                "ACTION_SEND(defaultSharePackage=${SharePreferences.targetPackage(context)})"
             } else {
                 "Intent.ACTION_SEND(component=$entry)"
             }
@@ -469,7 +470,7 @@ class ImageSender(private val context: Context) {
             TestLog.i(
                 MODULE,
                 if (useSystemChooser) {
-                    "[${record.eventId}] 已拉起系统分享选择器"
+                    "[${record.eventId}] 已拉起分享：${SharePreferences.targetLabel(context)}"
                 } else {
                     "[$record.eventId] H1β 降级：已拉起目标应用好友分享入口 " +
                         "($targetPkg/$entry)"

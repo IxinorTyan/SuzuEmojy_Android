@@ -103,6 +103,12 @@ class ResourceDetailActivity : AppCompatActivity() {
         binding.btnDetailShare.setOnClickListener {
             shareCurrentResource()
         }
+        binding.btnDetailShare.contentDescription = ResourceShareHelper.shareLabel(this)
+        binding.btnDetailShare.setOnLongClickListener {
+            ResourceShareHelper.toggleFormat(this)
+            binding.btnDetailShare.contentDescription = ResourceShareHelper.shareLabel(this)
+            true
+        }
     }
 
     private fun shareCurrentResource() {
