@@ -33,6 +33,7 @@ class ImeTabDropdownController(
     private val grid: GridLayout,
     private val scope: CoroutineScope,
     private val tabSizeDpProvider: () -> Int,
+    private val includeSearch: Boolean = true,
     private val onTabSelected: (String) -> Unit
 ) {
 
@@ -92,7 +93,7 @@ class ImeTabDropdownController(
         grid.columnCount = calculateColumnCount()
         val theme = KeyboardTheme.current(context)
 
-        val hasSearch = !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
+        val hasSearch = includeSearch && !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
         if (hasSearch) {
             addTab(
                 key = "SEARCH",

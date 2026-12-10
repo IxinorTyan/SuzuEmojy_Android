@@ -31,6 +31,7 @@ import com.suzu.test.ime.theme.ThemeApplier
 import com.suzu.test.ime.ui.CategoryPagerAdapter
 import com.suzu.test.ime.ui.ImeTabDropdownController
 import com.suzu.test.ime.ui.KeyboardTabBar
+import com.suzu.test.ime.ui.KeyboardLayoutApplier
 import com.suzu.test.ime.ui.preview.ImagePreviewPopup
 import com.suzu.test.log.TestLog
 import kotlinx.coroutines.CoroutineScope
@@ -515,111 +516,12 @@ class TestImageIME : InputMethodService() {
     fun applyKeyboardConfigLayout() {
         val targetSpanCount = KeyboardConfig.getSpanCount(this)
         categoryPagerAdapter?.updateSpanCount(targetSpanCount)
-        TestLog.i(MODULE, "应用键盘列数配置: spanCount=$targetSpanCount")
-
-        val heightDp = KeyboardConfig.getGridHeightDp(this)
-        val heightPx = android.util.TypedValue.applyDimension(
-            android.util.TypedValue.COMPLEX_UNIT_DIP,
-            heightDp.toFloat(),
-            resources.displayMetrics
-        ).toInt()
-        binding?.flGridContainer?.let { container ->
-            val lp = container.layoutParams
-            if (lp != null && lp.height != heightPx) {
-                lp.height = heightPx
-                container.layoutParams = lp
-                container.requestLayout()
-                TestLog.i(MODULE, "应用键盘网格高度配置: heightDp=$heightDp, heightPx=$heightPx")
-            }
-        }
-
-        val tabSizeDp = KeyboardConfig.getTabIconSizeDp(this)
-        val tabSizePx = android.util.TypedValue.applyDimension(
-            android.util.TypedValue.COMPLEX_UNIT_DIP,
-            tabSizeDp.toFloat(),
-            resources.displayMetrics
-        ).toInt()
-
-        val buttonPaddingPx = android.util.TypedValue.applyDimension(
-            android.util.TypedValue.COMPLEX_UNIT_DIP,
-            8f,
-            resources.displayMetrics
-        ).toInt()
-
-        val showTabDropdown = KeyboardConfig.isTabDropdownEnabled(this)
-        binding?.btnTabDropdown?.let { dropdownBtn ->
-            dropdownBtn.visibility = if (showTabDropdown) View.VISIBLE else View.GONE
-            dropdownBtn.setImageResource(KeyboardConfig.getDropdownIconRes(this))
-            configureHeaderButton(dropdownBtn, tabSizePx, buttonPaddingPx)
-        }
-        if (!showTabDropdown) {
+        binding?.let { KeyboardLayoutApplier.apply(this, it) }
+        if (!KeyboardConfig.isTabDropdownEnabled(this)) {
             imeTabDropdown?.close()
         }
-
-        val showExitBtn = KeyboardConfig.isExitButtonEnabled(this)
-        binding?.btnExit?.let { exitBtn ->
-            exitBtn.visibility = if (showExitBtn) View.VISIBLE else View.GONE
-            configureHeaderButton(exitBtn, tabSizePx, buttonPaddingPx)
-        }
-
-        applyDropdownPosition()
-
-        binding?.llTabHeaderBar?.let { headerBar ->
-            val lp = headerBar.layoutParams
-            if (lp != null && lp.height != tabSizePx) {
-                lp.height = tabSizePx
-                headerBar.layoutParams = lp
-                headerBar.requestLayout()
-            }
-        }
-    }
-
-    private fun applyDropdownPosition() {
-        val currentBinding = binding ?: return
-        val headerBar = currentBinding.llTabHeaderBar
-        val dropdownBtn = currentBinding.btnTabDropdown
-        val exitBtn = currentBinding.btnExit
-
-        val currentIndex = headerBar.indexOfChild(dropdownBtn)
-        val isRight = KeyboardConfig.getDropdownPosition(this) == KeyboardConfig.DROPDOWN_POSITION_RIGHT
-
-        if (isRight) {
-            val exitIndex = headerBar.indexOfChild(exitBtn)
-            if (exitIndex != -1 && currentIndex != exitIndex - 1) {
-                headerBar.removeView(dropdownBtn)
-                val newExitIndex = headerBar.indexOfChild(exitBtn)
-                headerBar.addView(dropdownBtn, newExitIndex)
-                TestLog.i(MODULE, "调整展开分类夹按钮位置为右上角(收起左侧)")
-            }
-        } else {
-            if (currentIndex != 0) {
-                headerBar.removeView(dropdownBtn)
-                headerBar.addView(dropdownBtn, 0)
-                TestLog.i(MODULE, "调整展开分类夹按钮位置为左上角")
-            }
-        }
-    }
-
-    private fun configureHeaderButton(
-        button: android.widget.ImageButton,
-        sizePx: Int,
-        paddingPx: Int
-    ) {
-        val lp = button.layoutParams ?: return
-        var needsLayout = false
-        if (lp.width != sizePx || lp.height != sizePx) {
-            lp.width = sizePx
-            lp.height = sizePx
-            button.layoutParams = lp
-            needsLayout = true
-        }
-        button.minimumWidth = 0
-        button.minimumHeight = 0
-        button.setPadding(paddingPx, paddingPx, paddingPx, paddingPx)
-        button.scaleType = android.widget.ImageView.ScaleType.CENTER_INSIDE
-        if (needsLayout) {
-            button.requestLayout()
-        }
+        tabBar?.refreshConfiguration()
+        imeTabDropdown?.refreshTheme()
     }
 
     internal fun applyTheme() {

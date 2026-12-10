@@ -30,6 +30,7 @@ class KeyboardTabBar(
     private val context: Context,
     private val container: LinearLayout,
     private val scope: CoroutineScope,
+    private val persistNavigation: Boolean = true,
     private val onTabSelected: (tabKey: String) -> Unit
 ) {
 
@@ -41,7 +42,7 @@ class KeyboardTabBar(
     }
 
     private val prefs: SharedPreferences = context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
-    var currentTab: String = (prefs.getString(KEY_LAST_TAB, "RECENT") ?: "RECENT").let {
+    var currentTab: String = (if (persistNavigation) prefs.getString(KEY_LAST_TAB, "RECENT") ?: "RECENT" else "ALL").let {
         if (it == "SEARCH") "RECENT" else it
     }
         private set
@@ -51,7 +52,7 @@ class KeyboardTabBar(
     private var searchJob: Job? = null
     private var cachedCategories: List<CategoryEntity>? = null
     private var lastStructureKey: String? = null
-    private var pendingScrollX: Int? = prefs.getInt(KEY_TAB_SCROLL_X, 0)
+    private var pendingScrollX: Int? = if (persistNavigation) prefs.getInt(KEY_TAB_SCROLL_X, 0) else 0
     private var renderVersion = 0
     private var destroyed = false
     private val tabViewMap = mutableMapOf<String, View>()
@@ -65,6 +66,7 @@ class KeyboardTabBar(
     fun hasLoadedCategories(): Boolean = cachedCategories != null
 
     fun saveNavigationState() {
+        if (!persistNavigation) return
         if (!hasLoadedCategories() || currentTab == "SEARCH") return
         val scrollX = pendingScrollX ?: (container.parent as? android.widget.HorizontalScrollView)?.scrollX ?: 0
         prefs.edit().putString(KEY_LAST_TAB, currentTab)
@@ -72,7 +74,7 @@ class KeyboardTabBar(
     }
 
     fun orderedTabs(): List<String> = buildList {
-        if (!com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()) add("SEARCH")
+        if (hasSearch()) add("SEARCH")
         if (KeyboardConfig.isRecentTabEnabled(context)) add("RECENT")
         if (KeyboardConfig.isAllTabEnabled(context)) add("ALL")
         cachedCategories.orEmpty().forEach { add("cat:${it.id}") }
@@ -100,7 +102,7 @@ class KeyboardTabBar(
                     }
                     currentTab = newEffectiveTab
                     if (newEffectiveTab != lastNotifiedTab) {
-                        if (newEffectiveTab != "SEARCH") {
+                        if (persistNavigation && newEffectiveTab != "SEARCH") {
                             prefs.edit().putString(KEY_LAST_TAB, newEffectiveTab).apply()
                         }
                         lastNotifiedTab = newEffectiveTab
@@ -118,6 +120,7 @@ class KeyboardTabBar(
         }
 
         searchJob?.cancel()
+        if (!persistNavigation) return
         searchJob = scope.launch {
             com.suzu.test.floating.ImeSearchStateHolder.searchQuery.collectLatest { query ->
                 withContext(Dispatchers.Main) {
@@ -167,8 +170,23 @@ class KeyboardTabBar(
         render()
     }
 
+    fun refreshConfiguration() {
+        if (!hasLoadedCategories()) return
+        val selected = getEffectiveTab()
+        val changed = currentTab != selected
+        currentTab = selected
+        lastNotifiedTab = selected
+        lastStructureKey = buildStructureKey(cachedCategories.orEmpty())
+        render()
+        onTabsStructureChanged?.invoke(orderedTabs(), selected)
+        if (changed) onTabSelected(selected)
+    }
+
+    private fun hasSearch() = persistNavigation &&
+        !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
+
     fun getEffectiveTab(): String {
-        val hasSearch = !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
+        val hasSearch = hasSearch()
         if (!hasLoadedCategories() && hasSearch && currentTab == "SEARCH") return "SEARCH"
         return restoredImeTab(
             currentTab,
@@ -192,7 +210,7 @@ class KeyboardTabBar(
         val theme = KeyboardTheme.current(context)
         val showRecent = KeyboardConfig.isRecentTabEnabled(context)
         val showAll = KeyboardConfig.isAllTabEnabled(context)
-        val hasSearch = !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
+        val hasSearch = hasSearch()
         val effectiveTab = getEffectiveTab()
 
         // 0. [搜索结果]（若存在，新开出一个收藏夹在第一个）
@@ -266,7 +284,7 @@ class KeyboardTabBar(
         }
         currentTab = tabKey
         lastNotifiedTab = tabKey
-        if (tabKey != "SEARCH") {
+        if (persistNavigation && tabKey != "SEARCH") {
             prefs.edit().putString(KEY_LAST_TAB, tabKey).apply()
         }
         updateSelectionState(tabKey)

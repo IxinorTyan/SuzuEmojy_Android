@@ -10,16 +10,12 @@ import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import androidx.recyclerview.widget.GridLayoutManager
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivitySettingsAppearanceBinding
-import com.suzu.test.ime.ImageAdapter
 import com.suzu.test.ime.TestImageIME
 import com.suzu.test.ime.config.KeyboardConfig
-import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.theme.KeyboardWallpaper
-import com.suzu.test.ime.theme.WallpaperDrawable
 import com.suzu.test.log.TestLog
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
@@ -31,8 +27,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
     }
 
     private lateinit var binding: ActivitySettingsAppearanceBinding
-    private var previewAdapter: ImageAdapter? = null
-    private var previewLayoutManager: GridLayoutManager? = null
+    private var keyboardPreview: KeyboardPreviewController? = null
     private var wallpaperFrame: KeyboardWallpaper.Frame? = null
     private var wallpaperBusy = false
     private val wallpaperPicker = registerForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
@@ -74,6 +69,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
         binding.swShowRecentTab.isChecked = KeyboardConfig.isRecentTabEnabled(this)
         binding.swShowRecentTab.setOnCheckedChangeListener { _, isChecked ->
             KeyboardConfig.setRecentTabEnabled(this, isChecked)
+            keyboardPreview?.refresh()
             TestLog.i(MODULE, "切换显示「常用」开关: $isChecked")
         }
     }
@@ -82,6 +78,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
         binding.swShowAllTab.isChecked = KeyboardConfig.isAllTabEnabled(this)
         binding.swShowAllTab.setOnCheckedChangeListener { _, isChecked ->
             KeyboardConfig.setAllTabEnabled(this, isChecked)
+            keyboardPreview?.refresh()
             TestLog.i(MODULE, "切换显示「全部表情」开关: $isChecked")
         }
     }
@@ -92,6 +89,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
         binding.layoutDropdownOptions.visibility = if (enabled) View.VISIBLE else View.GONE
         binding.swShowTabDropdown.setOnCheckedChangeListener { _, isChecked ->
             KeyboardConfig.setTabDropdownEnabled(this, isChecked)
+            keyboardPreview?.refresh()
             binding.layoutDropdownOptions.visibility = if (isChecked) View.VISIBLE else View.GONE
             TestImageIME.instance?.applyKeyboardConfigLayout()
             TestLog.i(MODULE, "切换显示「展开分类夹」开关: $isChecked")
@@ -102,6 +100,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
         binding.swShowExitButton.isChecked = KeyboardConfig.isExitButtonEnabled(this)
         binding.swShowExitButton.setOnCheckedChangeListener { _, isChecked ->
             KeyboardConfig.setExitButtonEnabled(this, isChecked)
+            keyboardPreview?.refresh()
             TestImageIME.instance?.applyKeyboardConfigLayout()
             TestLog.i(MODULE, "切换显示「收起键盘」开关: $isChecked")
         }
@@ -129,6 +128,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
                 else -> KeyboardConfig.DROPDOWN_ICON_ARROW
             }
             KeyboardConfig.setDropdownIconStyle(this, style)
+            keyboardPreview?.refresh()
             TestImageIME.instance?.applyKeyboardConfigLayout()
             TestLog.i(MODULE, "切换展开分类夹按钮图标: $style")
         }
@@ -146,6 +146,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
                 KeyboardConfig.DROPDOWN_POSITION_LEFT
             }
             KeyboardConfig.setDropdownPosition(this, pos)
+            keyboardPreview?.refresh()
             TestImageIME.instance?.applyKeyboardConfigLayout()
             TestLog.i(MODULE, "切换展开分类夹按钮位置: $pos")
         }
@@ -173,18 +174,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
     }
 
     private fun updatePreviewTheme() {
-        updatePreviewWallpaper()
-        previewAdapter?.notifyDataSetChanged()
-    }
-
-    private fun updatePreviewWallpaper() {
-        val theme = KeyboardTheme.current(this)
-        val frame = wallpaperFrame
-        if (frame == null) {
-            binding.flPreviewContainer.setBackgroundColor(theme.gridBg)
-        } else {
-            binding.flPreviewContainer.background = WallpaperDrawable(frame, theme.gridBg)
-        }
+        keyboardPreview?.refresh()
     }
 
     private fun setupWallpaper() {
@@ -210,9 +200,8 @@ class SettingsAppearanceActivity : AppCompatActivity() {
         lifecycleScope.launch {
             KeyboardWallpaper.frames(this@SettingsAppearanceActivity).collect { frame ->
                 wallpaperFrame = frame
-                previewAdapter?.setWallpaperVisible(frame != null)
                 updateWallpaperControls()
-                updatePreviewWallpaper()
+                keyboardPreview?.setWallpaper(frame)
             }
         }
     }
@@ -274,7 +263,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
                 val heightDp = progress + KeyboardConfig.MIN_GRID_HEIGHT_DP
                 binding.tvHeightValue.text = "$heightDp dp"
                 KeyboardConfig.setGridHeightDp(this@SettingsAppearanceActivity, heightDp)
-                updatePreviewLayout(heightDp, null)
+                keyboardPreview?.refresh()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
@@ -285,7 +274,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
                 val span = progress + KeyboardConfig.MIN_SPAN_COUNT
                 binding.tvSpanValue.text = "$span 列"
                 KeyboardConfig.setSpanCount(this@SettingsAppearanceActivity, span)
-                updatePreviewLayout(null, span)
+                keyboardPreview?.refresh()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {}
@@ -295,6 +284,8 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
                 val tabSize = progress + KeyboardConfig.MIN_TAB_ICON_SIZE_DP
                 binding.tvTabSizeValue.text = "$tabSize dp"
+                KeyboardConfig.setTabIconSizeDp(this@SettingsAppearanceActivity, tabSize)
+                keyboardPreview?.refresh()
             }
             override fun onStartTrackingTouch(seekBar: SeekBar?) {}
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
@@ -306,40 +297,14 @@ class SettingsAppearanceActivity : AppCompatActivity() {
     }
 
     private fun setupPreview() {
-        val initialSpan = KeyboardConfig.getSpanCount(this)
-        val initialHeight = KeyboardConfig.getGridHeightDp(this)
-
-        val glm = GridLayoutManager(this, initialSpan)
-        previewLayoutManager = glm
-        binding.rvSettingsPreview.layoutManager = glm
-
-        val adapter = ImageAdapter(
-            onItemClick = {},
-            onItemLongClick = { _, _ -> }
+        keyboardPreview = KeyboardPreviewController(
+            this, binding.flPreviewContainer, binding.keyboardPreview, lifecycleScope
         )
-        previewAdapter = adapter
-        binding.rvSettingsPreview.adapter = adapter
-
-        updatePreviewLayout(initialHeight, initialSpan)
-        updatePreviewTheme()
-
-        lifecycleScope.launch {
-            val dataSource = KeyboardDataSource(this@SettingsAppearanceActivity)
-            val list = dataSource.loadResources("ALL").take(16)
-            adapter.submitList(list)
-        }
     }
 
-    private fun updatePreviewLayout(heightDp: Int?, spanCount: Int?) {
-        heightDp?.let {
-            val heightPx = (it * resources.displayMetrics.density).toInt()
-            val lp = binding.flPreviewContainer.layoutParams
-            lp.height = heightPx
-            binding.flPreviewContainer.layoutParams = lp
-            binding.flPreviewContainer.requestLayout()
-        }
-        spanCount?.let {
-            previewLayoutManager?.spanCount = it
-        }
+    override fun onDestroy() {
+        keyboardPreview?.destroy()
+        keyboardPreview = null
+        super.onDestroy()
     }
 }
