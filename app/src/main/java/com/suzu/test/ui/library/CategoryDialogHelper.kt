@@ -17,6 +17,8 @@ import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.ui.components.CategoryRows
+import com.suzu.test.ui.components.SuzuAction
+import com.suzu.test.ui.components.SuzuActionMenu
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -35,21 +37,15 @@ class CategoryDialogHelper(
 ) {
 
     fun showCategoryMenuDialog(category: CategoryEntity, categories: List<CategoryEntity>, onDeleteSuccess: () -> Unit) {
-        val options = arrayOf("调整分类夹顺序", "调整图片位置", "设置文本图标", "重命名", "导出分类夹", "删除", "批量删除分类夹")
-        AlertDialog.Builder(context)
-            .setTitle(category.name)
-            .setItems(options) { _, which ->
-                when (which) {
-                    0 -> onReorderCategories?.invoke()
-                    1 -> onEnterSortingMode?.invoke()
-                    2 -> showSetTextIconDialog(category)
-                    3 -> showRenameCategoryDialog(category)
-                    4 -> exportCategoryResources(category)
-                    5 -> showDeleteCategoryDialog(category, onDeleteSuccess)
-                    6 -> showBatchDeleteDialog(categories)
-                }
-            }
-            .show()
+        SuzuActionMenu.show(context, category.name, listOf(
+            SuzuAction("reorder", "调整分类夹顺序", R.drawable.ic_reorder_24) { onReorderCategories?.invoke() },
+            SuzuAction("sort", "调整图片位置", R.drawable.ic_batch_top) { onEnterSortingMode?.invoke() },
+            SuzuAction("icon", "设置文本图标", R.drawable.ic_home_library, newGroup = true) { showSetTextIconDialog(category) },
+            SuzuAction("rename", "重命名", R.drawable.ic_edit_24) { showRenameCategoryDialog(category) },
+            SuzuAction("export", "导出分类夹", R.drawable.ic_export_simple) { exportCategoryResources(category) },
+            SuzuAction("delete", "删除", R.drawable.ic_batch_delete, destructive = true) { showDeleteCategoryDialog(category, onDeleteSuccess) },
+            SuzuAction("delete-many", "批量删除分类夹", R.drawable.ic_select_multiple_24, destructive = true) { showBatchDeleteDialog(categories) }
+        ))
     }
 
     private fun showBatchDeleteDialog(categories: List<CategoryEntity>) {

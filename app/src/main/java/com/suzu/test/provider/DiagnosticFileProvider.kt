@@ -65,6 +65,7 @@ class DiagnosticFileProvider : FileProvider() {
                 success == "EXCEPTION" -> "异常"
                 else -> record.providerOpen
             }
+            record.providerReader = "uid=$callingUid packages=[$packages]"
             ImageSendDiagnostics.update(record)
         }
     }

@@ -1,6 +1,10 @@
 package com.suzu.test
 
 import android.app.Application
+import android.app.ActivityManager
+import android.content.Context
+import android.os.Build
+import android.os.Process
 import com.bumptech.glide.Glide
 import com.suzu.test.accessibility.AccessibilityStateMonitor
 import com.suzu.test.db.SuzuDatabase
@@ -15,10 +19,19 @@ import kotlinx.coroutines.launch
 
 class TestApplication : Application() {
 
+    private val nativeTokenProcess by lazy {
+        (if (Build.VERSION.SDK_INT >= 28) getProcessName() else {
+            (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).runningAppProcesses
+                ?.firstOrNull { it.pid == Process.myPid() }?.processName
+        })?.endsWith(":wechat_token") == true
+    }
+
     private val maintenanceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
+        // The token worker must not start a second database/library-maintenance instance.
+        if (nativeTokenProcess) return
         TestLog.init(this)
         AccessibilityStateMonitor.init(this)
 
@@ -40,11 +53,13 @@ class TestApplication : Application() {
 
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (nativeTokenProcess) return
         Glide.get(this).trimMemory(level)
     }
 
     override fun onLowMemory() {
         super.onLowMemory()
+        if (nativeTokenProcess) return
         Glide.get(this).clearMemory()
     }
 }

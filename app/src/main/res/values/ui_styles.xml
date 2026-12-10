@@ -22,6 +22,41 @@
         <item name="materialCardViewStyle">@style/Widget.Suzu.Card</item>
     </style>
 
+    <style name="Theme.SuzuApp.Share" parent="Theme.SuzuApp">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowDisablePreview">true</item>
+        <item name="android:backgroundDimEnabled">false</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <style name="ThemeOverlay.Suzu.Sheet" parent="ThemeOverlay.MaterialComponents.BottomSheetDialog">
+        <item name="bottomSheetStyle">@style/Widget.Suzu.Sheet</item>
+        <item name="elevationOverlayEnabled">false</item>
+        <item name="android:windowLightNavigationBar">@bool/ui_light_system_bars</item>
+        <item name="android:navigationBarColor">@color/ui_surface</item>
+    </style>
+
+    <style name="Widget.Suzu.Sheet" parent="Widget.MaterialComponents.BottomSheet.Modal">
+        <item name="backgroundTint">@color/ui_surface</item>
+        <item name="shapeAppearanceOverlay">@style/ShapeAppearanceOverlay.Suzu.Sheet</item>
+        <item name="behavior_peekHeight">auto</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.Suzu.Sheet" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSizeTopLeft">24dp</item>
+        <item name="cornerSizeTopRight">24dp</item>
+        <item name="cornerSizeBottomLeft">0dp</item>
+        <item name="cornerSizeBottomRight">0dp</item>
+    </style>
+
+    <style name="ShapeAppearanceOverlay.Suzu.Preview" parent="">
+        <item name="cornerFamily">rounded</item>
+        <item name="cornerSize">10dp</item>
+    </style>
+
     <style name="Theme.SuzuApp.Media" parent="Theme.SuzuApp">
         <item name="android:statusBarColor">@color/ui_media_surface</item>
         <item name="android:navigationBarColor">@color/ui_media_surface</item>

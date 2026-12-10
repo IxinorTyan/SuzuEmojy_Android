@@ -5,6 +5,7 @@ plugins {
 }
 
 val lanSyncTestOnly = providers.gradleProperty("lanSyncTestOnly").orNull == "true"
+val wechatPackageIdentityTest = providers.gradleProperty("wechatPackageIdentityTest").orNull == "true"
 
 android {
     namespace = "com.suzu.test"
@@ -14,11 +15,13 @@ android {
         applicationId = "com.tencent.qqpinyin.suzu"
         minSdk = 26
         targetSdk = 34
-        versionCode = 100029
-        versionName = "1.8.4"
+        versionCode = 100038
+        versionName = "1.8.5"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "FILE_PROVIDER_AUTHORITY", "\"com.tencent.qqpinyin.suzu.provider\"")
+        buildConfigField("boolean", "WECHAT_SEND_EXPERIMENT", "false")
+        buildConfigField("boolean", "WECHAT_NATIVE_CONSOLE_DIAGNOSTICS", "false")
 
         ksp {
             arg("room.schemaLocation", "$projectDir/schemas")
@@ -34,6 +37,7 @@ android {
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"
             )
+            proguardFiles("proguard-wechat-token.pro")
         }
         release {
             signingConfig = signingConfigs.getByName("debug")
@@ -45,6 +49,21 @@ android {
                 isMinifyEnabled = false
                 isShrinkResources = false
             }
+        }
+        create("wechatExperiment") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".wxexperiment"
+            versionNameSuffix = "-wx-probe.9"
+            buildConfigField("boolean", "WECHAT_SEND_EXPERIMENT", "true")
+            buildConfigField("boolean", "WECHAT_NATIVE_CONSOLE_DIAGNOSTICS",
+                (providers.gradleProperty("wechatNativeConsoleDiagnostics").orNull == "true").toString())
+            val probeAuthority = if (wechatPackageIdentityTest) "com.tencent.wetype.provider" else "com.tencent.qqpinyin.suzu.wxexperiment.provider"
+            buildConfigField("String", "FILE_PROVIDER_AUTHORITY", "\"$probeAuthority\"")
+            isMinifyEnabled = true
+            isShrinkResources = true
+            isDebuggable = false
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += listOf("debug")
         }
     }
 
@@ -67,6 +86,10 @@ android {
     }
 
     sourceSets.getByName("androidTest").assets.srcDir("$projectDir/schemas")
+    // Token runtime is versioned in src/main/jniLibs; no external source APK is needed.
+
+    // Compress WeChat's native dependencies; Android extracts them once at installation.
+    packaging.jniLibs.useLegacyPackaging = true
 
     // Run this device-only sender check without compiling unrelated experimental tests.
     if (lanSyncTestOnly) {
@@ -75,6 +98,15 @@ android {
         sourceSets.getByName("androidTest").java.setSrcDirs(listOf("src/overlayAndroidTest/java"))
     } else {
         sourceSets.getByName("androidTest").java.srcDir("src/refurbishAndroidTest/java")
+    }
+}
+
+androidComponents {
+    onVariants(selector().withBuildType("wechatExperiment")) { variant ->
+        variant.outputs.forEach { it.versionCode.set(100039) }
+        if (wechatPackageIdentityTest) {
+            variant.applicationId.set("com.tencent.wetype")
+        }
     }
 }
 

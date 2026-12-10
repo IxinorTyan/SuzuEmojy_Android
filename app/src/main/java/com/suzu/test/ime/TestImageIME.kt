@@ -17,12 +17,13 @@ import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.RecentHistoryEntity
 import com.suzu.test.ime.config.KeyboardConfig
-import com.suzu.test.ime.config.ShareWhitelistConfig
 import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.diag.DebugSendTestConfig
 import com.suzu.test.ime.diag.EditorInfoDumper
 import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.ime.sender.ImageSender
+import com.suzu.test.ime.sender.WeChatImageSender
+import com.suzu.test.ime.sender.ImageSendRoute
 import com.suzu.test.ime.theme.KeyboardNavigationBar
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.theme.KeyboardWallpaper
@@ -46,12 +47,6 @@ class TestImageIME : InputMethodService() {
     companion object {
         const val MODULE = "SuzuEmojy"
         private const val ANDROIDX_CORE_VERSION = "1.12.0"
-        private val H1B_DIRECT_FAMILY = setOf(
-            "com.tencent.mobileqq",
-            "com.tencent.tim",
-            "com.tencent.qqlite",
-            "com.tencent.mm"
-        )
 
         @Volatile
         var instance: TestImageIME? = null
@@ -67,6 +62,8 @@ class TestImageIME : InputMethodService() {
     private lateinit var navigationBar: KeyboardNavigationBar
     private lateinit var dataSource: KeyboardDataSource
     private lateinit var imageSender: ImageSender
+    private var wechatExperiment: WeChatImageSender? = null
+    private var experimentDiagnosticListener: (() -> Unit)? = null
     private var tabBar: KeyboardTabBar? = null
     private var imeTabDropdown: ImeTabDropdownController? = null
     private val dbExecutor = Executors.newSingleThreadExecutor()
@@ -120,6 +117,7 @@ class TestImageIME : InputMethodService() {
         TestLog.init(applicationContext)
         dataSource = KeyboardDataSource(this)
         imageSender = ImageSender(this)
+        wechatExperiment = WeChatImageSender(this, imageSender, ::updateUsageStatsInBackground)
         TestLog.i(MODULE, "onCreate: SuzuEmojy 启动 (AppId: ${BuildConfig.APPLICATION_ID}, authority: ${BuildConfig.FILE_PROVIDER_AUTHORITY}, androidx.core: $ANDROIDX_CORE_VERSION)")
         triggerAutoCacheClean()
     }
@@ -256,6 +254,10 @@ class TestImageIME : InputMethodService() {
 
     private fun onDirectSendClick(item: ImageItem) {
         previewPopup?.dismiss()
+        if (BuildConfig.WECHAT_SEND_EXPERIMENT) {
+            wechatExperiment!!.send(item)
+            return
+        }
         val targetPkg = currentInputEditorInfo?.packageName
         if (targetPkg == null) {
             TestLog.e(MODULE, "发送失败: targetPkg 为空 (未检测到输入目标)")
@@ -266,36 +268,36 @@ class TestImageIME : InputMethodService() {
 
         val onSuccessCallback: () -> Unit = { updateUsageStatsInBackground(item) }
 
-        if (ShareWhitelistConfig.isWhitelisted(this, targetPkg)) {
-            TestLog.i(MODULE, "智能路由 -> 命中分享白名单 ($targetPkg)，拉起系统分享选择器")
-            imageSender.executeSystemChooser(
-                item = item,
-                targetPkg = targetPkg,
-                editorInfoPackage = targetPkg,
-                onSuccess = onSuccessCallback
-            )
-        } else if (targetPkg in H1B_DIRECT_FAMILY) {
-            TestLog.i(MODULE, "智能路由 -> 命中 H1β 直发家族 ($targetPkg)，走 H1β 私有协议直发")
-            imageSender.executeH1b(
-                item = item,
-                targetPkg = targetPkg,
-                editorInfoPackage = targetPkg,
-                icProvider = { currentInputConnection },
-                onSuccess = onSuccessCallback
-            )
-        } else {
-            TestLog.i(MODULE, "智能路由 -> 非 H1β 直发目标 ($targetPkg)，走剪贴板注入与标准粘贴")
-            imageSender.executeE(
-                item = item,
-                targetPkg = targetPkg,
-                editorInfoPackage = targetPkg,
-                icProvider = { currentInputConnection },
-                onSuccess = onSuccessCallback
-            )
+        when (ImageSendRoute.forPackage(targetPkg)) {
+            ImageSendRoute.Route.WECHAT -> {
+                TestLog.i(MODULE, "智能路由 -> 微信新协议 ($targetPkg)")
+                wechatExperiment!!.send(item)
+            }
+            ImageSendRoute.Route.SOGOU -> {
+                TestLog.i(MODULE, "智能路由 -> QQ/TIM 搜狗协议 ($targetPkg)")
+                imageSender.executeH1b(
+                    item = item,
+                    targetPkg = targetPkg,
+                    editorInfoPackage = targetPkg,
+                    icProvider = { currentInputConnection },
+                    onSuccess = onSuccessCallback
+                )
+            }
+            ImageSendRoute.Route.PASTE -> {
+                TestLog.i(MODULE, "智能路由 -> 默认粘贴 ($targetPkg)")
+                imageSender.executeE(
+                    item = item,
+                    targetPkg = targetPkg,
+                    editorInfoPackage = targetPkg,
+                    icProvider = { currentInputConnection },
+                    onSuccess = onSuccessCallback
+                )
+            }
         }
     }
 
     private fun setupDebugSendSwitch(viewBinding: ViewImeKeyboardBinding) {
+        if (BuildConfig.WECHAT_SEND_EXPERIMENT) return
         if (!BuildConfig.DEBUG) return
         val testSwitch = viewBinding.switchDebugSkipProvider
         testSwitch.isChecked =
@@ -310,6 +312,10 @@ class TestImageIME : InputMethodService() {
     }
 
     private fun setupSendDiagnostics(viewBinding: ViewImeKeyboardBinding) {
+        if (BuildConfig.WECHAT_SEND_EXPERIMENT) {
+            setupWechatExperiment(viewBinding)
+            return
+        }
         if (!BuildConfig.DEBUG) return
         viewBinding.llSendDiagnostic.visibility = View.VISIBLE
         val refresh = {
@@ -332,9 +338,117 @@ class TestImageIME : InputMethodService() {
         refresh()
     }
 
+    private fun setupWechatExperiment(viewBinding: ViewImeKeyboardBinding) {
+        val probe = wechatExperiment!!
+        experimentDiagnosticListener?.let(ImageSendDiagnostics::removeListener)
+        viewBinding.llSendDiagnostic.visibility = View.VISIBLE
+        viewBinding.svSendDiagnostic.visibility = View.VISIBLE
+        viewBinding.tvSendDiagnosticTitle.text = "微信令牌缓存实验 v9"
+        viewBinding.btnSendDiagnosticToggle.text = "收起"
+        val preferences = getSharedPreferences("wechat_probe", Context.MODE_PRIVATE)
+        probe.usePfd = preferences.getBoolean("pfd", false)
+        viewBinding.switchDebugSkipProvider.apply {
+            text = "PFD"
+            contentDescription = "关闭为 URI 模式，开启为 PFD 模式"
+            isChecked = probe.usePfd
+            setOnCheckedChangeListener { _, enabled ->
+                probe.usePfd = enabled
+                preferences.edit().putBoolean("pfd", enabled).apply()
+            }
+        }
+        var revealedSession: Long? = null
+        val identifierView = android.widget.TextView(this).apply {
+            visibility = View.GONE
+            textSize = 12f
+        }
+        val revealIdentifier = android.widget.Button(this).apply {
+            text = "查看标识"
+            textSize = 11f
+        }
+        val copyIdentifier = android.widget.Button(this).apply {
+            text = "复制标识"
+            textSize = 11f
+            contentDescription = "仅复制本次会话的身份标识，敏感信息请勿公开"
+        }
+        val reportText = { probe.reportText() }
+        val refresh: () -> Unit = {
+            viewBinding.root.post {
+                viewBinding.tvSendDiagnosticContent.text = reportText()
+                val identifier = probe.currentIdentifier()
+                val reveal = revealedSession == inputSessionVersion && identifier != null
+                if (!reveal) revealedSession = null
+                identifierView.text = if (reveal) "身份标识（敏感，仅本机显示）：\n$identifier" else ""
+                identifierView.visibility = if (reveal) View.VISIBLE else View.GONE
+                revealIdentifier.text = if (reveal) "隐藏标识" else "查看标识"
+                revealIdentifier.isEnabled = identifier != null
+                copyIdentifier.isEnabled = identifier != null
+            }
+        }
+        revealIdentifier.setOnClickListener {
+            revealedSession = if (revealedSession == inputSessionVersion) null else inputSessionVersion
+            refresh()
+        }
+        copyIdentifier.setOnClickListener {
+            val identifier = probe.currentIdentifier() ?: return@setOnClickListener
+            val clip = ClipData.newPlainText("Suzu_WeChatIdentity", identifier)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                clip.description.extras = android.os.PersistableBundle().apply {
+                    putBoolean(android.content.ClipDescription.EXTRA_IS_SENSITIVE, true)
+                }
+            }
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(clip)
+            android.widget.Toast.makeText(this, "身份标识已复制，请勿公开", android.widget.Toast.LENGTH_SHORT).show()
+        }
+        probe.onChanged = refresh
+        experimentDiagnosticListener = refresh
+        ImageSendDiagnostics.addListener(refresh)
+        val controls = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+        }
+        fun addControl(label: String, action: () -> Unit) {
+            controls.addView(android.widget.Button(this).apply {
+                text = label
+                textSize = 11f
+                isAllCaps = false
+                setOnClickListener { action() }
+            }, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        addControl("测试图") { probe.sendSample() }
+        addControl("验证文件") { probe.verifyFile() }
+        addControl("获取标识") {
+            revealedSession = null
+            probe.verifyIdentity()
+        }
+        viewBinding.llSendDiagnostic.addView(controls, 1)
+        val identityControls = android.widget.LinearLayout(this).apply {
+            orientation = android.widget.LinearLayout.HORIZONTAL
+            addView(revealIdentifier, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            addView(copyIdentifier, android.widget.LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        viewBinding.llSendDiagnostic.addView(identityControls, 2)
+        viewBinding.llSendDiagnostic.addView(identifierView, 3)
+        viewBinding.btnSendDiagnosticToggle.setOnClickListener {
+            val expanded = viewBinding.svSendDiagnostic.visibility == View.VISIBLE
+            viewBinding.svSendDiagnostic.visibility = if (expanded) View.GONE else View.VISIBLE
+            viewBinding.btnSendDiagnosticToggle.text = if (expanded) "查看" else "收起"
+            refresh()
+        }
+        viewBinding.btnSendDiagnosticCopy.setOnClickListener {
+            (getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager)
+                .setPrimaryClip(ClipData.newPlainText("Suzu_WeChatProbe", reportText()))
+        }
+        refresh()
+    }
+
+    override fun onAppPrivateCommand(action: String?, data: android.os.Bundle?) {
+        super.onAppPrivateCommand(action, data)
+        wechatExperiment?.onReply(action, data)
+    }
+
     override fun onStartInput(attribute: EditorInfo?, restarting: Boolean) {
         inputSessionVersion++
         super.onStartInput(attribute, restarting)
+        wechatExperiment?.onInputStarted(inputSessionVersion, attribute?.packageName)
         TestAccessibilityService.instance?.onImeInputConnectionChanged()
         TestLog.i(MODULE, "onStartInput: pkg=${attribute?.packageName}, inputType=${attribute?.inputType}, restarting=$restarting")
     }
@@ -361,6 +475,7 @@ class TestImageIME : InputMethodService() {
         }
 
         EditorInfoDumper.dump(this, info)
+        wechatExperiment?.onChanged?.invoke()
 
         syncCurrentTabPosition()
     }
@@ -534,6 +649,7 @@ class TestImageIME : InputMethodService() {
         imeWindowVisible = false
         TestAccessibilityService.notifyImeLifecycle(false)
         super.onFinishInputView(finishingInput)
+        if (BuildConfig.WECHAT_SEND_EXPERIMENT) return
         if (TestAccessibilityService.instance?.isImeSwitchPending() != true) {
             restorePreviousKeyboard("onFinishInputView(finishing=$finishingInput)")
         } else {
@@ -543,12 +659,14 @@ class TestImageIME : InputMethodService() {
 
     override fun onFinishInput() {
         inputSessionVersion++
+        wechatExperiment?.onInputFinished()
         tabBar?.saveNavigationState()
         previewPopup?.dismiss()
         isImeShowing = false
         imeWindowVisible = false
         TestAccessibilityService.notifyImeLifecycle(false)
         super.onFinishInput()
+        if (BuildConfig.WECHAT_SEND_EXPERIMENT) return
         if (TestAccessibilityService.instance?.isImeSwitchPending() != true) {
             restorePreviousKeyboard("onFinishInput")
         } else {
@@ -635,6 +753,10 @@ class TestImageIME : InputMethodService() {
     }
 
     override fun onDestroy() {
+        experimentDiagnosticListener?.let(ImageSendDiagnostics::removeListener)
+        experimentDiagnosticListener = null
+        wechatExperiment?.destroy()
+        wechatExperiment = null
         tabBar?.saveNavigationState()
         imeWindowVisible = false
         if (instance === this) {

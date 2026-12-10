@@ -1,5 +1,9 @@
 param(
-    [switch]$NoOpen
+    [switch]$NoOpen,
+    [switch]$OptimizeApk = $true,
+    [switch]$SkipApkOptimization,
+    [string]$OptimizerPython = 'python',
+    [string]$OptimizerModuleDirectory = (Join-Path $PSScriptRoot 'build/apk-tools')
 )
 
 $ErrorActionPreference = 'Stop'
@@ -90,6 +94,22 @@ try {
         }
     }
     Confirm-ReleaseApk $sourceApk $metadata $artifact
+
+    if ($OptimizeApk -and -not $SkipApkOptimization) {
+        # Build-time dependency only. Install once into the ignored build directory.
+        & $OptimizerPython (Join-Path $PSScriptRoot 'tools/check_apk_optimizer.py') $OptimizerModuleDirectory
+        if ($LASTEXITCODE -ne 0) {
+            Write-Host 'Installing APK compression tool (zopfli 0.4.1)...' -ForegroundColor Cyan
+            & $OptimizerPython -m pip install --upgrade --target $OptimizerModuleDirectory --index-url https://pypi.org/simple -r (Join-Path $PSScriptRoot 'tools/apk-optimizer-requirements.txt')
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the APK compression tool.' }
+        }
+        $optimizedApk = Join-Path $PSScriptRoot 'build/app-release-optimized.apk'
+        & (Join-Path $PSScriptRoot 'tools/optimize-release.ps1') -SourceApk $sourceApk -OutputApk $optimizedApk `
+            -BuildTools (Find-AndroidBuildTools) -Python $OptimizerPython -ModuleDirectory $OptimizerModuleDirectory
+        if ($LASTEXITCODE -ne 0) { throw 'APK optimizer failed. No release was exported.' }
+        Confirm-ReleaseApk $optimizedApk $metadata $artifact
+        $sourceApk = $optimizedApk
+    }
 
     $version = [string]$artifact.versionName -replace '[^0-9A-Za-z._+-]', '_'
     $stamp = Get-Date -Format 'yyyyMMdd-HHmmss-fff'

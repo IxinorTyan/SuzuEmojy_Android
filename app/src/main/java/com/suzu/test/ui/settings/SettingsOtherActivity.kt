@@ -2,11 +2,9 @@ package com.suzu.test.ui.settings
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
-import androidx.appcompat.app.AlertDialog
 import androidx.lifecycle.lifecycleScope
 import com.suzu.test.databinding.ActivitySettingsOtherBinding
 import com.suzu.test.db.DatabaseProvider
@@ -57,8 +55,9 @@ class SettingsOtherActivity : AppCompatActivity() {
         }
 
         setupCacheCleaner()
-        binding.tvDefaultShareApp.text = SharePreferences.targetLabel(this)
-        binding.btnDefaultShareApp.setOnClickListener { chooseDefaultShareApp() }
+        binding.btnDefaultShareApp.setOnClickListener {
+            startActivity(Intent(this, DefaultShareAppsActivity::class.java))
+        }
         installSettingsOtherDebugTools(binding.otherSettingsContent)
 
         binding.btnSaveSettings.setOnClickListener {
@@ -87,36 +86,8 @@ class SettingsOtherActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        binding.tvDefaultShareApp.text = SharePreferences.targetLabel(this)
         refreshCacheSizeDisplay()
-    }
-
-    private fun chooseDefaultShareApp() {
-        lifecycleScope.launch {
-            val apps = withContext(Dispatchers.IO) {
-                listOf("image/*", "image/gif").flatMap { mimeType ->
-                    packageManager.queryIntentActivities(
-                        Intent(Intent.ACTION_SEND).apply { type = mimeType },
-                        PackageManager.MATCH_DEFAULT_ONLY
-                    )
-                }.filter { it.activityInfo.packageName != packageName }
-                    .distinctBy { it.activityInfo.packageName }
-                    .map {
-                        val info = it.activityInfo.applicationInfo
-                        info.packageName to info.loadLabel(packageManager).toString()
-                    }.sortedBy { it.second.lowercase() }
-            }
-            val selected = apps.indexOfFirst { it.first == SharePreferences.targetPackage(this@SettingsOtherActivity) } + 1
-            AlertDialog.Builder(this@SettingsOtherActivity)
-                .setTitle("默认分享应用")
-                .setSingleChoiceItems((listOf("每次选择") + apps.map { it.second }).toTypedArray(), selected) { dialog, which ->
-                    val app = if (which == 0) null else apps[which - 1]
-                    SharePreferences.setTarget(this@SettingsOtherActivity, app?.first, app?.second)
-                    binding.tvDefaultShareApp.text = SharePreferences.targetLabel(this@SettingsOtherActivity)
-                    dialog.dismiss()
-                }
-                .setNegativeButton("取消", null)
-                .show()
-        }
     }
 
     private fun setupCacheCleaner() {

@@ -1,0 +1,266 @@
+package com.suzu.test.ui.library
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.Rect
+import android.os.SystemClock
+import android.view.View
+import android.view.ViewGroup
+import android.view.inspector.WindowInspector
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatDelegate
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.RecyclerView
+import androidx.core.widget.NestedScrollView
+import androidx.test.core.app.ActivityScenario
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import androidx.test.runner.lifecycle.ActivityLifecycleMonitorRegistry
+import androidx.test.runner.lifecycle.Stage
+import com.suzu.test.R
+import com.suzu.test.db.DatabaseProvider
+import com.suzu.test.db.entity.CategoryEntity
+import com.suzu.test.db.entity.ResourceEntity
+import com.suzu.test.share.ShareApp
+import com.suzu.test.share.SharePreferences
+import com.suzu.test.share.ShareTargetActivity
+import com.suzu.test.share.ShareTargets
+import com.suzu.test.ui.components.SuzuAction
+import com.suzu.test.ui.components.SuzuActionMenu
+import com.suzu.test.ui.export.ExportActivity
+import kotlinx.coroutines.runBlocking
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.File
+import java.util.UUID
+
+@RunWith(AndroidJUnit4::class)
+class LibraryInteractionTest {
+    private val runner = InstrumentationRegistry.getInstrumentation()
+    private val context = runner.targetContext
+    private val db = DatabaseProvider.getDatabase(context)
+    private val resources = mutableListOf<ResourceEntity>()
+    private val prefs get() = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
+
+    @Before fun createImages() = runBlocking {
+        repeat(2) { index ->
+            val token = "library_ui_${UUID.randomUUID()}"
+            val file = File(context.filesDir, "resources/$token.png")
+            file.parentFile!!.mkdirs()
+            val bitmap = Bitmap.createBitmap(32, 32, Bitmap.Config.ARGB_8888)
+            bitmap.eraseColor(if (index == 0) 0xff4d9577.toInt() else 0xffd5a37a.toInt())
+            file.outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            bitmap.recycle()
+            val resource = ResourceEntity(filename = file.name, format = "png", isAnimated = false,
+                syncKey = token, fileMd5 = token, pixelMd5 = null, width = 32, height = 32,
+                byteSize = file.length(), sortOrder = Int.MIN_VALUE + index)
+            resources += resource.copy(id = db.resourceDao().insert(resource))
+        }
+        val apps = ShareTargets.queryApps(context).take(2)
+        assertEquals(2, apps.size)
+        SharePreferences.setTargets(context, apps)
+    }
+
+    @After fun clean(): Unit = runBlocking {
+        resources.forEach {
+            db.resourceDao().deleteById(it.id)
+            File(context.filesDir, "resources/${it.filename}").delete()
+        }
+        prefs.edit().remove("default_share_apps").remove("share_single_frame_gif").commit()
+    }
+
+    private fun <T> main(block: () -> T): T {
+        var result: T? = null
+        runner.runOnMainSync { result = block() }
+        @Suppress("UNCHECKED_CAST") return result as T
+    }
+
+    private fun await(check: () -> Boolean) {
+        val deadline = SystemClock.uptimeMillis() + 6000
+        while (!check() && SystemClock.uptimeMillis() < deadline) SystemClock.sleep(50)
+        assertTrue("Expected UI state", check())
+    }
+
+    private fun descendants(view: View): List<View> = listOf(view) +
+        if (view is ViewGroup) (0 until view.childCount).flatMap { descendants(view.getChildAt(it)) } else emptyList()
+
+    private fun action(id: String): View? = WindowInspector.getGlobalWindowViews().asReversed()
+        .firstNotNullOfOrNull { it.findViewWithTag<View>("suzu-action:$id") }
+
+    private fun image(activity: LibraryActivity): View? = descendants(activity.window.decorView)
+        .filterIsInstance<RecyclerView>().firstOrNull { it.adapter is LibraryAdapter && it.isShown }
+        ?.findViewHolderForAdapterPosition(0)?.itemView
+
+    private fun waitImage(scenario: ActivityScenario<LibraryActivity>) {
+        await { var ready = false; scenario.onActivity { ready = image(it) != null }; ready }
+    }
+
+    private fun resumedShare(): ShareTargetActivity? =
+        ActivityLifecycleMonitorRegistry.getInstance().getActivitiesInStage(Stage.RESUMED)
+            .filterIsInstance<ShareTargetActivity>().firstOrNull()
+
+    private fun closeSheet() = main {
+        WindowInspector.getGlobalWindowViews().asReversed()
+            .firstNotNullOf { it.findViewById<View>(R.id.btnCancel) }.performClick()
+    }
+
+    private fun screenshot(name: String) {
+        runner.waitForIdleSync()
+        SystemClock.sleep(450)
+        val folder = File(InstrumentationRegistry.getArguments().getString("additionalTestOutputDir")
+            ?: context.cacheDir.absolutePath).apply { mkdirs() }
+        val bitmap = runner.uiAutomation.takeScreenshot()
+        File(folder, name).outputStream().use { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        bitmap.recycle()
+    }
+
+    @Test fun singleTapSharesAndLongPressOffersOriginalDetailPager() {
+        val monitor = runner.addMonitor(ResourceDetailActivity::class.java.name, null, false)
+        try {
+            ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
+                waitImage(scenario)
+                scenario.onActivity { image(it)!!.performClick() }
+                await { main { resumedShare() != null } }
+                assertEquals(0, monitor.hits)
+                closeSheet()
+                await { main { resumedShare() == null } }
+                scenario.onActivity { image(it)!!.performLongClick() }
+                await { main { action("detail") != null } }
+                main {
+                    assertNotNull(action("share"))
+                    assertNotNull(action("delete"))
+                    assertTrue(action("share")!!.performLongClick())
+                    assertFalse(SharePreferences.useSingleFrameGif(context))
+                    assertEquals("分享（原图）", action("share")!!.findViewById<TextView>(R.id.actionLabel).text.toString())
+                    action("detail")!!.performClick()
+                }
+                val detail = runner.waitForMonitorWithTimeout(monitor, 5000) as ResourceDetailActivity
+                assertEquals(resources.first().id,
+                    detail.intent.getLongArrayExtra(ResourceDetailActivity.EXTRA_RESOURCE_IDS)!!.first())
+                assertEquals(0, detail.intent.getIntExtra(ResourceDetailActivity.EXTRA_START_POSITION, -1))
+                assertTrue(detail.intent.getLongArrayExtra(ResourceDetailActivity.EXTRA_RESOURCE_IDS)!!.contains(resources.last().id))
+                main { detail.finish() }
+            }
+        } finally { runner.removeMonitor(monitor) }
+    }
+
+    @Test fun selectionAndSortingDoNotShareAndBatchMenuUsesFramework() {
+        ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
+            waitImage(scenario)
+            scenario.onActivity {
+                it.findViewById<View>(R.id.btnToggleSelectMode).performClick()
+                image(it)!!.performClick()
+                image(it)!!.performLongClick()
+                it.findViewById<View>(R.id.btnBatchOperation).performClick()
+            }
+            await { main { action("keywords") != null } }
+            main { assertNotNull(action("export")); assertNull(resumedShare()) }
+            screenshot("batch-menu.png")
+            closeSheet()
+            scenario.onActivity {
+                it.findViewById<View>(R.id.btnToggleSelectMode).performClick()
+                image(it)!!.performLongClick()
+            }
+            await { main { action("sort") != null } }
+            main { action("sort")!!.performClick() }
+            scenario.onActivity {
+                assertEquals(View.VISIBLE, it.findViewById<View>(R.id.tvSortingModeHint).visibility)
+                image(it)!!.performClick()
+                image(it)!!.performLongClick()
+            }
+            main { assertNull(resumedShare()); assertNull(action("detail")) }
+        }
+    }
+
+    @Test fun resourceAndCategoryMenusUseSharedThemeAndKeepDestructiveActionsSeparate() {
+        ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
+            scenario.onActivity { it.delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_NO }
+            waitImage(scenario)
+            scenario.onActivity { image(it)!!.performLongClick() }
+            await { main { action("detail") != null } }
+            screenshot("resource-menu-light.png")
+            main {
+                val normal = action("detail")!!.findViewById<TextView>(R.id.actionLabel)
+                val delete = action("delete")!!.findViewById<TextView>(R.id.actionLabel)
+                assertEquals(delete.context.getColor(R.color.ui_danger), delete.currentTextColor)
+                assertNotEquals(normal.currentTextColor, delete.currentTextColor)
+                assertNotEquals(action("detail")!!.parent, action("delete")!!.parent)
+            }
+            closeSheet()
+            scenario.onActivity { it.delegate.localNightMode = AppCompatDelegate.MODE_NIGHT_YES }
+            waitImage(scenario)
+            scenario.onActivity { image(it)!!.performLongClick() }
+            await { main { action("detail") != null } }
+            screenshot("resource-menu-dark.png")
+            closeSheet()
+            val category = CategoryEntity(id = 123456, name = "测试分类夹", iconPath = "text:⭐")
+            var reordered = false
+            scenario.onActivity {
+                CategoryDialogHelper(it, it.lifecycleScope, onReorderCategories = { reordered = true })
+                    .showCategoryMenuDialog(category, listOf(category)) {}
+            }
+            await { main { action("rename") != null } }
+            screenshot("category-menu-dark.png")
+            main { assertNotNull(action("delete-many")); action("reorder")!!.performClick() }
+            assertTrue(reordered)
+        }
+    }
+
+    @Test fun frameworkSupportsDuplicateLabelsByIdAndKeepsLongPressMenuOpen() {
+        ActivityScenario.launch(ExportActivity::class.java).use { scenario ->
+            var clicked = ""
+            lateinit var menu: com.suzu.test.ui.components.SuzuSheetDialog
+            scenario.onActivity {
+                menu = SuzuActionMenu.show(it, "测试操作", listOf(
+                    SuzuAction("one", "相同文字", R.drawable.ic_share_24, onLongClick = { "已切换" }) { clicked = "one" },
+                    SuzuAction("two", "相同文字", R.drawable.ic_info_24) { clicked = "two" }
+                ))
+            }
+            main {
+                action("one")!!.performLongClick()
+                assertTrue(menu.isShowing)
+                assertEquals("已切换", action("one")!!.findViewById<TextView>(R.id.actionLabel).text.toString())
+                action("two")!!.performClick()
+                assertEquals("two", clicked)
+                assertFalse(menu.isShowing)
+            }
+        }
+    }
+
+    @Test fun longMenusKeepCloseAndLastActionReachable() {
+        ActivityScenario.launch(ExportActivity::class.java).use { scenario ->
+            var clicked = false
+            scenario.onActivity {
+                SuzuActionMenu.show(it, "测试操作", (1..16).map { index ->
+                    SuzuAction("item-$index", "第 $index 项操作，较长文字换行显示", R.drawable.ic_info_24) {
+                        clicked = index == 16
+                    }
+                })
+            }
+            await { main { action("item-16")?.height != null } }
+            main {
+                val last = action("item-16")!!
+                generateSequence(last.parent) { it.parent }.filterIsInstance<NestedScrollView>().first()
+                    .fullScroll(View.FOCUS_DOWN)
+            }
+            runner.waitForIdleSync()
+            main {
+                val last = action("item-16")!!
+                val rect = Rect()
+                assertTrue("Last action must be visible after scrolling", last.getGlobalVisibleRect(rect))
+                assertEquals("Last action must not be clipped", last.height, rect.height())
+                val close = WindowInspector.getGlobalWindowViews().asReversed()
+                    .firstNotNullOf { it.findViewById<View>(R.id.btnCancel) }
+                assertTrue(close.getGlobalVisibleRect(rect))
+                assertEquals(close.height, rect.height())
+            }
+            screenshot("long-menu-layout.png")
+            main { action("item-16")!!.performClick() }
+            assertTrue(clicked)
+        }
+    }
+}

@@ -53,6 +53,7 @@ local.properties
 /investigation/**/*.java
 /investigation/*_index.json
 /investigation/qq_ime/*.json
+/investigation/device-token/
 
 # Signing keys & credentials
 *.jks

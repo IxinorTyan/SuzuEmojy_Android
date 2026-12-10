@@ -49,13 +49,19 @@ object ResourceCleaner {
         internal fun matches(file: File): Boolean {
             val other = ResourceHasher.decodeRgba(file) ?: return false
             try {
-                if (width != other.width || height != other.height) return false
-                val left = ByteBuffer.allocate(width * height * 4)
-                val right = ByteBuffer.allocate(left.capacity())
-                bitmap.copyPixelsToBuffer(left)
-                other.copyPixelsToBuffer(right)
-                return left.array().contentEquals(right.array())
+                return matches(other)
             } finally { other.recycle() }
+        }
+
+        internal fun matches(other: DecodedStaticImage): Boolean = matches(other.bitmap)
+
+        private fun matches(other: Bitmap): Boolean {
+            if (width != other.width || height != other.height) return false
+            val left = ByteBuffer.allocate(width * height * 4)
+            val right = ByteBuffer.allocate(left.capacity())
+            bitmap.copyPixelsToBuffer(left)
+            other.copyPixelsToBuffer(right)
+            return left.array().contentEquals(right.array())
         }
 
         override fun close() = bitmap.recycle()

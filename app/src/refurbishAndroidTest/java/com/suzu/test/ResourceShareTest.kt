@@ -15,6 +15,8 @@ import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.ime.sender.PngToGifConverter
 import com.suzu.test.share.SharePreferences
+import com.suzu.test.share.ShareApp
+import com.suzu.test.share.ShareTargetActivity
 import com.suzu.test.ui.settings.SettingsOtherActivity
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -35,7 +37,7 @@ class ResourceShareTest {
 
     @Before fun resetSharePreferences() {
         prefs.edit().remove("share_single_frame_gif").remove("default_share_package")
-            .remove("default_share_label").commit()
+            .remove("default_share_label").remove("default_share_apps").commit()
     }
 
     @After fun cleanFixtures() = runBlocking {
@@ -144,19 +146,51 @@ class ResourceShareTest {
     @Test fun defaultApplicationSkipsChooserAndCanBeCleared() {
         val share = ResourceShareHelper.prepareShareIntent(context, image(), true)
         assertEquals(Intent.ACTION_CHOOSER, SharePreferences.launchIntent(context, share).action)
-        SharePreferences.setTarget(context, "com.example.chat", "测试应用")
+        val receiver = context.packageManager.queryIntentActivities(
+            Intent(Intent.ACTION_SEND).apply { type = share.type }, 0
+        ).first { it.activityInfo.exported && it.activityInfo.packageName != context.packageName }
+        val packageName = receiver.activityInfo.packageName
+        SharePreferences.setTargets(context, listOf(ShareApp(packageName, "测试应用", receiver.activityInfo.name)))
         val targeted = SharePreferences.launchIntent(context, share)
         assertEquals(Intent.ACTION_SEND, targeted.action)
-        assertEquals("com.example.chat", targeted.`package`)
+        assertEquals(packageName, targeted.`package`)
+        assertNotNull(targeted.component)
         assertEquals("测试应用", SharePreferences.targetLabel(context))
         assertEquals(share.type, targeted.type)
         assertEquals(stream(share), stream(targeted))
         assertEquals(share.clipData!!.getItemAt(0).uri, targeted.clipData!!.getItemAt(0).uri)
         assertEquals(share.flags, targeted.flags)
-        SharePreferences.setTarget(context, null, null)
-        assertNull(SharePreferences.targetPackage(context))
+        SharePreferences.setTargets(context, emptyList())
+        assertTrue(SharePreferences.targets(context).isEmpty())
         assertEquals("每次选择", SharePreferences.targetLabel(context))
         assertEquals(Intent.ACTION_CHOOSER, SharePreferences.launchIntent(context, share).action)
+    }
+
+    @Test fun multipleApplicationsUseOnlySuzuPickerAndKeepImageGrant() {
+        val share = ResourceShareHelper.prepareShareIntent(context, image(), true)
+        val apps = listOf(ShareApp("com.example.one", "应用一"), ShareApp("com.example.two", "应用二"))
+        SharePreferences.setTargets(context, apps)
+        assertEquals(apps, SharePreferences.targets(context.createConfigurationContext(context.resources.configuration)))
+        assertEquals("应用一、应用二", SharePreferences.targetLabel(context))
+        val picker = SharePreferences.launchIntent(context, share)
+        assertEquals(ShareTargetActivity::class.java.name, picker.component!!.className)
+        assertEquals(share.flags, picker.flags)
+        assertEquals(stream(share), picker.clipData!!.getItemAt(0).uri)
+        @Suppress("DEPRECATION")
+        val forwarded = picker.getParcelableExtra<Intent>(Intent.EXTRA_INTENT)!!
+        assertEquals(stream(share), stream(forwarded))
+        assertEquals(share.type, forwarded.type)
+    }
+
+    @Test fun previousSingleSelectionSurvivesUpgradeAndCanBeReplaced() {
+        prefs.edit().putString("default_share_package", "com.example.old")
+            .putString("default_share_label", "原应用").commit()
+        assertEquals(listOf(ShareApp("com.example.old", "原应用")), SharePreferences.targets(context))
+        SharePreferences.setTargets(context, listOf(ShareApp("com.example.new", "新应用")))
+        assertEquals(listOf(ShareApp("com.example.new", "新应用")), SharePreferences.targets(context))
+        assertFalse(prefs.contains("default_share_package"))
+        SharePreferences.setTargets(context, emptyList())
+        assertTrue(SharePreferences.targets(context).isEmpty())
     }
 
     @Test fun detailShareButtonLongPressTogglesWithoutLaunchingShare(): Unit = runBlocking {
@@ -182,7 +216,7 @@ class ResourceShareTest {
     }
 
     @Test fun otherSettingsShowsSavedDefaultApplication() {
-        SharePreferences.setTarget(context, "com.example.chat", "测试应用")
+        SharePreferences.setTargets(context, listOf(ShareApp("com.example.chat", "测试应用")))
         ActivityScenario.launch(SettingsOtherActivity::class.java).use { scenario ->
             scenario.onActivity { activity ->
                 assertEquals("测试应用", activity.findViewById<android.widget.TextView>(R.id.tvDefaultShareApp).text.toString())

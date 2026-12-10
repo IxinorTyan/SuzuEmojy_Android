@@ -1,6 +1,7 @@
 package com.suzu.test.ui.settings
 
 import android.content.Intent
+import android.content.pm.ResolveInfo
 import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
 import android.view.Gravity
@@ -26,6 +27,8 @@ abstract class AppWhitelistActivity : AppCompatActivity() {
     protected abstract val emptyHint: String
     protected abstract val switchDescription: String
     protected abstract fun queryIntent(): Intent
+    protected open fun queryActivities(): List<ResolveInfo> =
+        packageManager.queryIntentActivities(queryIntent(), queryFlags)
     protected open val queryFlags = 0
     protected open val excludeSelf = false
     protected open val retainUnavailable = false
@@ -37,6 +40,11 @@ abstract class AppWhitelistActivity : AppCompatActivity() {
     )
     protected abstract fun selectedPackages(): Set<String>
     protected abstract fun saveSelection(packageName: String, enabled: Boolean)
+
+    protected open fun requestSelectionChange(packageName: String, enabled: Boolean, complete: (Boolean) -> Unit) {
+        saveSelection(packageName, enabled)
+        complete(enabled)
+    }
 
 
     companion object {
@@ -75,7 +83,7 @@ abstract class AppWhitelistActivity : AppCompatActivity() {
         lifecycleScope.launch {
             try {
                 val apps = withContext(Dispatchers.IO) {
-                    val installed = packageManager.queryIntentActivities(queryIntent(), queryFlags)
+                    val installed = queryActivities()
                         .filter { !excludeSelf || it.activityInfo.packageName != packageName }
                         .distinctBy { it.activityInfo.packageName }
                         .map {
@@ -178,9 +186,18 @@ abstract class AppWhitelistActivity : AppCompatActivity() {
             isEnabled = !isSelectionLocked(app.packageName)
             contentDescription = "${app.label}：$switchDescription" +
                 if (isEnabled) "" else "（固定开启）"
+            var applying = false
             setOnCheckedChangeListener { _, enabled ->
-                saveSelection(app.packageName, enabled)
-                TestLog.i(MODULE, "已${if (enabled) "加入" else "移出"}白名单: ${app.packageName}")
+                if (!applying) {
+                    isEnabled = false
+                    requestSelectionChange(app.packageName, enabled) { selected ->
+                        applying = true
+                        isChecked = selected
+                        applying = false
+                        isEnabled = !isSelectionLocked(app.packageName)
+                        TestLog.i(MODULE, "应用选择已更新: ${app.packageName}=$selected")
+                    }
+                }
             }
         }
 

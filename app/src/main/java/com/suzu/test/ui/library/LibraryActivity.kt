@@ -7,8 +7,6 @@ import android.text.Editable
 import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
-import android.widget.ArrayAdapter
-import android.widget.PopupMenu
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
@@ -29,6 +27,8 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.ui.components.CategoryRows
+import com.suzu.test.ui.components.SuzuAction
+import com.suzu.test.ui.components.SuzuActionMenu
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.KeywordUtils
@@ -120,7 +120,7 @@ class LibraryActivity : AppCompatActivity() {
             resourcesDir = resourcesDir,
             onItemClick = { resource ->
                 if (!isSelectionMode && !isSortingMode) {
-                    openDetailActivity(resource)
+                    ResourceShareHelper.share(this, resource)
                 }
             },
             onItemSelectToggle = { resource ->
@@ -499,9 +499,9 @@ class LibraryActivity : AppCompatActivity() {
         binding.btnBatchMoveToFront.setOnClickListener { handleBatchMoveToEdge(front = true) }
         binding.btnBatchMoveToBack.setOnClickListener { handleBatchMoveToEdge(front = false) }
 
-        binding.btnBatchOperation.setOnClickListener { view ->
+        binding.btnBatchOperation.setOnClickListener {
             if (selectedIds.isEmpty()) return@setOnClickListener
-            showBatchOperationMenu(view)
+            showBatchOperationMenu()
         }
 
         binding.btnBatchDelete.setOnClickListener {
@@ -509,21 +509,12 @@ class LibraryActivity : AppCompatActivity() {
         }
     }
 
-    private fun showBatchOperationMenu(anchorView: View) {
-        val popup = PopupMenu(this, anchorView)
-        popup.menu.add(0, 2, 2, "关键词")
-        popup.menu.add(0, 3, 3, "分类夹")
-        popup.menu.add(0, 4, 4, "导出")
-
-        popup.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                2 -> showBatchKeywordsDialog()
-                3 -> showBatchCategoryDialog()
-                4 -> handleBatchExport()
-            }
-            true
-        }
-        popup.show()
+    private fun showBatchOperationMenu() {
+        SuzuActionMenu.show(this, "批量操作", listOf(
+            SuzuAction("keywords", "关键词", R.drawable.ic_edit_24) { showBatchKeywordsDialog() },
+            SuzuAction("categories", "分类夹", R.drawable.ic_category_default) { showBatchCategoryDialog() },
+            SuzuAction("export", "导出", R.drawable.ic_export_simple) { handleBatchExport() }
+        ))
     }
 
     private fun handleBatchMoveToEdge(front: Boolean) {
@@ -613,25 +604,21 @@ class LibraryActivity : AppCompatActivity() {
                 return@launch
             }
 
-            val options = mutableListOf<String>()
-            options.add("添加到分类夹...")
+            val actions = mutableListOf(
+                SuzuAction("add", "添加到分类夹", R.drawable.ic_library_add_category) {
+                    showSelectTargetCategoryDialog(targetIds, allCats)
+                }
+            )
             if (isSpecificCategory) {
                 val catName = withContext(Dispatchers.IO) {
                     database.categoryDao().getCategoryById(currentCatId)?.name ?: "当前分类夹"
                 }
-                options.add("从当前分类夹「$catName」移出")
+                actions.add(SuzuAction("remove", "从当前分类夹「$catName」移出", R.drawable.ic_batch_delete, destructive = true) {
+                    executeBatchRemoveFromCurrentCategory(targetIds, currentCatId)
+                })
             }
 
-            AlertDialog.Builder(this@LibraryActivity)
-                .setTitle("批量归类 (${targetIds.size} 项)")
-                .setItems(options.toTypedArray()) { _, which ->
-                    when (options[which]) {
-                        "添加到分类夹..." -> showSelectTargetCategoryDialog(targetIds, allCats)
-                        else -> executeBatchRemoveFromCurrentCategory(targetIds, currentCatId)
-                    }
-                }
-                .setNegativeButton("取消", null)
-                .show()
+            SuzuActionMenu.show(this@LibraryActivity, "批量归类 (${targetIds.size} 项)", actions)
         }
     }
 
@@ -769,47 +756,29 @@ class LibraryActivity : AppCompatActivity() {
                 withContext(Dispatchers.IO) { database.categoryDao().getCategoryById(selection.toLongOrNull() ?: 0L)?.name }
             } else null
 
-            val actions = mutableListOf<String>()
-            actions.add(ResourceShareHelper.shareLabel(this@LibraryActivity))
-            actions.add("编辑关键词")
-            actions.add("移动到最前")
-            actions.add("移动到最后")
-            actions.add("调整位置")
-            actions.add("分类夹")
-            actions.add("导出")
+            val actions = mutableListOf(
+                SuzuAction("share", ResourceShareHelper.shareLabel(this@LibraryActivity), R.drawable.ic_share_24,
+                    onLongClick = {
+                        ResourceShareHelper.toggleFormat(this@LibraryActivity)
+                        ResourceShareHelper.shareLabel(this@LibraryActivity)
+                    }) { ResourceShareHelper.share(this@LibraryActivity, resource) },
+                SuzuAction("detail", "详情", R.drawable.ic_info_24) { openDetailActivity(resource) },
+                SuzuAction("keywords", "编辑关键词", R.drawable.ic_edit_24, newGroup = true) { showEditKeywordsDialog(resource) },
+                SuzuAction("categories", "分类夹", R.drawable.ic_category_default) { showCategoryAssignmentDialog(resource) },
+                SuzuAction("front", "移动到最前", R.drawable.ic_batch_top, newGroup = true) { moveSingleResourceToEdge(resource.id, true) },
+                SuzuAction("back", "移动到最后", R.drawable.ic_batch_bottom) { moveSingleResourceToEdge(resource.id, false) },
+                SuzuAction("sort", "调整位置", R.drawable.ic_reorder_24) { enterSortingMode() },
+                SuzuAction("export", "导出", R.drawable.ic_export_simple, newGroup = true) {
+                    ResourceExportHelper.exportResources(this@LibraryActivity, lifecycleScope, listOf(resource), null)
+                }
+            )
             if (catName != null) {
-                actions.add("设为「$catName」的图标")
+                actions.add(SuzuAction("cover", "设为「$catName」的图标", R.drawable.ic_home_library) {
+                    selection.toLongOrNull()?.let { setResourceAsCategoryIcon(it, resource.id) }
+                })
             }
-            actions.add("删除")
-
-            val actionAdapter = ArrayAdapter(this@LibraryActivity, android.R.layout.select_dialog_item, actions)
-            val dialog = AlertDialog.Builder(this@LibraryActivity)
-                .setTitle(resource.filename)
-                .setAdapter(actionAdapter) { _, which ->
-                    when (actions[which]) {
-                        actions[0] -> ResourceShareHelper.share(this@LibraryActivity, resource)
-                        "编辑关键词" -> showEditKeywordsDialog(resource)
-                        "移动到最前" -> moveSingleResourceToEdge(resource.id, front = true)
-                        "移动到最后" -> moveSingleResourceToEdge(resource.id, front = false)
-                        "调整位置" -> enterSortingMode()
-                        "分类夹" -> showCategoryAssignmentDialog(resource)
-                        "导出" -> ResourceExportHelper.exportResources(
-                            context = this@LibraryActivity,
-                            scope = lifecycleScope,
-                            resources = listOf(resource),
-                            subFolder = null
-                        )
-                        "删除" -> showDeleteConfirmDialog(resource)
-                        else -> selection.toLongOrNull()?.let { setResourceAsCategoryIcon(it, resource.id) }
-                    }
-                }.show()
-            dialog.listView.setOnItemLongClickListener { _, _, position, _ ->
-                if (position != 0) return@setOnItemLongClickListener false
-                ResourceShareHelper.toggleFormat(this@LibraryActivity)
-                actions[0] = ResourceShareHelper.shareLabel(this@LibraryActivity)
-                actionAdapter.notifyDataSetChanged()
-                true
-            }
+            actions.add(SuzuAction("delete", "删除", R.drawable.ic_batch_delete, destructive = true) { showDeleteConfirmDialog(resource) })
+            SuzuActionMenu.show(this@LibraryActivity, resource.filename, actions, File(resourcesDir, resource.filename))
         }
     }
 

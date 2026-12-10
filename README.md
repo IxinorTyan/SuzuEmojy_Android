@@ -9,7 +9,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026%2B)-green.svg)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9%2B-purple.svg)](https://kotlinlang.org)
-[![Version](https://img.shields.io/badge/Version-v1.7.1-orange.svg)](https://github.com/IxinorTyan/SuzuEmojy_Android/releases)
+[![Version](https://img.shields.io/badge/Version-v1.8.5-orange.svg)](https://github.com/IxinorTyan/SuzuEmojy_Android/releases)
 [![Target SDK](https://img.shields.io/badge/Target%20SDK-34-brightgreen.svg)](https://developer.android.com)
 
 [功能特性](#-功能特性) • [快速开始](#-快速开始) • [核心架构](#-技术架构) • [构建与编译](#-构建与运行) • [已知限制](#-已知限制与免责声明) • [交流反馈](#-交流与支持)
@@ -29,6 +29,7 @@
 ## ✨ 功能特性
 
 ### ⌨️ 原生级表情键盘面板 (TestImageIME)
+- **按目标应用发送**：微信使用动态令牌新协议，进入输入框自动预认证；QQ、TIM 使用搜狗私有命令，其他应用默认粘贴。微信认证失败不自动转搜狗或分享，图片提交后结果不明不自动重发。
 - **无缝打字协同**：作为系统虚拟输入法运行，点击即可快速将表情插入聊天，告别相册翻找与多步骤分享。
 - **自定义分类夹导航**：支持分类夹 Tab 栏与快捷下拉折叠菜单，可在不同表情套系之间无缝滑动切换。
 - **灵活视图定制**：支持键盘高度（120~400 dp）、网格列数（3~8 列）、Tab 图标大小自定义，随心调整单屏展示密度。
@@ -50,7 +51,7 @@
 ### 🗂️ 全能表情资源库 (Library & Picker)
 - **自建高性能媒体选择器**：无需依赖第三方图库，支持全屏滑动多选（Slide Selection）、大图缩放预览、动图播放。
 - **分类夹管理**：支持分类夹创建、重命名、拖拽排序、批量移动表情，分类夹封面可自定义图片或 Emoji。
-- **图片分享**：图库菜单和预览页默认将静态图以单帧 GIF 分享，动图保留原动画；长按「分享」可切换并记住原图 / 单帧 GIF 模式。在「其他设置 → 默认分享应用」可指定目标软件，选择「每次选择」可恢复系统分享面板。
+- **图片分享**：图库普通模式单击表情直接分享，长按菜单中的「详情」进入原详情页并继续左右翻图；多选和排序模式保持原有行为。默认将静态图以单帧 GIF 分享，动图保留原动画；长按菜单中的「分享」或详情页分享按钮可切换并记住原图 / 单帧 GIF 模式。「其他设置 → 默认分享应用」复用共用的应用多选页，支持图标、搜索和已选置顶，开关立即保存，无需确认。分享时每个软件只显示一个入口；只选一个则直接拉起。微信、QQ 优先进入好友分享入口；其他软件有多个入口且未设默认时，在设置中点选一次。全部关闭恢复系统分享面板。此设置也用于输入法白名单分享。软件选择面板与资源、分类夹、批量操作菜单共用主题化底部面板。
 - **多维属性筛选**：支持根据图片格式（GIF、PNG、JPG、WebP）、画面长宽比（横图/竖图/方图）、分辨率及自定义标签组合筛选。
 - **一键原图清理**：导入表情至私有库后，可选自动安全删除系统相册中的原始文件，释放手机存储。
 
@@ -70,7 +71,7 @@
 - **严格去重保障**：像素级 MD5 / sync_key 双重防重逻辑，重复导入绝不生成垃圾冗余。
 
 ### 🔒 本地化隐私与稳定存储
-- **本地资源存储**：所有表情资源与 SQLite 数据库均存放在 App 私有存储目录（`context.filesDir`），图片管理与发送无需联网。自动更新检查仅请求 GitHub 正式发行版信息，可在关于页关闭；不会上传表情、数据库或聊天内容。
+- **本地资源存储**：所有表情资源与 SQLite 数据库均存放在 App 私有存储目录（`context.filesDir`）。图片管理本身无需联网；微信新协议首次认证或令牌失效时需向认证服务申请令牌，使用本应用安装身份及微信临时标识，不上传表情库或聊天内容。有效令牌由 Android Keystore 加密保存在应用私有不备份目录。自动更新检查请求 GitHub 正式发行版信息，可在关于页关闭。
 - **系统清理免疫**：与开放图库隔离，避免被第三方系统清理软件误删，保证元数据与物理文件的一致性。
 
 ---
@@ -104,6 +105,11 @@
 
 双击项目根目录的 **`build-release.bat`** 即可生成 Release 安装包。脚本会检查 APK 不是调试包并校验签名，随后打开本次归档目录；也支持包含中文的 Windows 项目路径。
 
+从 1.8.5 起主包包含微信新协议 ARM64 原生运行时，所需 10 个原生库已经纳入
+`app/src/main/jniLibs/arm64-v8a`，无需保留或下载完整微信输入法 APK，也不再需要原生库路径参数。
+来源及逐库校验值见同目录的 README 和 SHA256SUMS。第三方二进制不因纳入本仓库而改为 GPL 授权；
+当前仅完成 ARM64 真机验证，对外分发前仍需评估相应运行库授权及兼容性。
+
 - **最新安装包**：`releases/SuzuEmojy-latest.apk`，每次成功打包后更新，直接拿这个文件安装或分享。
 - **GitHub Release**：将本次归档目录里的 `SuzuEmojy-v版本号.apk` 上传为附件。脚本不会创建标签或上传文件。
 - **历史归档**：`releases/v版本号-versionCode-时间/`，保存带版本号的 APK 和对应的 `mapping.txt` 混淆映射；映射表留在本地用于排查崩溃。
@@ -115,6 +121,24 @@
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build-release.ps1 -NoOpen
 ```
+
+1.8.5 定稿额外采用 Zopfli 无损 ZIP 压缩，主包由 12,496,780 降至 **12,040,116 字节**（减少 3.65%）。
+所有文件名、解压后内容及压缩方法均与原包一致，保留原签名证书；不是删功能或把运行库改为联网下载。
+该优化只减少 APK 体积，不减少安装后解压的原生库占用。构建更慢，但不增加运行时逻辑。
+
+双击默认执行定稿无损压缩。需安装 Python 3；首次缺少 Zopfli 0.4.1 时，脚本自动通过 pip
+安装到被 Git 忽略的 `build/apk-tools`，不改全局 Python 环境，后续复用，无需手动传参。
+首次构建获取依赖需要联网；已缓存 Gradle 与 Python 依赖后可离线构建。
+自定义 Python 或提前准备压缩工具时：
+
+```powershell
+.\build-release.ps1 -NoOpen -OptimizerPython python -OptimizerModuleDirectory build/apk-tools
+```
+
+优化脚本对最终签名 APK 检查逐文件内容、证书和对齐，只有更小且校验通过才更新交付包；
+原始 Gradle APK 保留。`tools/optimize-release.ps1` 当前默认使用项目既有 debug 签名，
+将来更换签名时须同步传入对应密钥参数（密码可使用 apksigner 的 `env:` / `file:` 形式），不能换证书覆盖现有安装。
+需要跳过额外无损压缩时使用 `-SkipApkOptimization`，仍保留 Gradle 自带的 R8 和资源裁剪。
 
 ### 命令行编译
 

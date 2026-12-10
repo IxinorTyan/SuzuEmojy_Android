@@ -34,6 +34,8 @@ class ResourceImportService(
         private const val MODULE = "ResourceImportService"
     }
 
+    private val sentImages = SentImageMatch(context.cacheDir, targetDir, database.resourceDao())
+
     internal data class Content(
         val bytes: ByteArray,
         val format: String,
@@ -50,13 +52,17 @@ class ResourceImportService(
         // Retain the source only for a duplicate: it may be deleted before the writer reaches it.
         val sourceBytes: ByteArray? = null,
         val local: Boolean = false,
-        val verified: ResourceEntity? = null
+        val verified: ResourceEntity? = null,
+        val sentMatch: SentImageMatch.Match? = null
     )
 
     suspend fun import(bytes: ByteArray): ImportResult = importPrepared(prepare(bytes))
 
     internal suspend fun importFromOrderedPackage(bytes: ByteArray): ImportResult =
-        importPrepared(prepare(bytes), recordDuplicateUse = false)
+        importFromPackage(bytes, recordDuplicateUse = false)
+
+    internal suspend fun importFromPackage(bytes: ByteArray, recordDuplicateUse: Boolean = true): ImportResult =
+        importPrepared(prepare(bytes, checkDuplicate = true, local = true, allowSentMatch = false), recordDuplicateUse)
 
     internal suspend fun importSynced(bytes: ByteArray, expectedKey: String): ImportResult {
         val prepared = prepare(bytes, checkDuplicate = true, local = false)
@@ -71,7 +77,8 @@ class ResourceImportService(
             require(it.syncKey == expectedKey) { "资源的 sync_key 校验失败" }
         }.content ?: error("资源没有可同步的内容")
 
-    private suspend fun prepare(bytes: ByteArray, checkDuplicate: Boolean, local: Boolean): PreparedResource {
+    private suspend fun prepare(bytes: ByteArray, checkDuplicate: Boolean, local: Boolean,
+        allowSentMatch: Boolean = local): PreparedResource {
         currentCoroutineContext().ensureActive()
         if (ResourceHasher.isGif(bytes) && (!local || !ResourceCleaner.isSingleFrameGif(bytes))) {
             return when (val clean = ResourceCleaner.passthroughGif(bytes)) {
@@ -109,6 +116,10 @@ class ResourceImportService(
                 // the same source may still be stored at its original dimensions.
                 if (local && checkDuplicate && (it.wasScaled || ResourceHasher.isGif(bytes))) findUnscaled(bytes, key)?.let { old ->
                     return PreparedResource(old.syncKey, null, bytes, local, old)
+                }
+                if (allowSentMatch && checkDuplicate) sentImages.find(it)?.let { match ->
+                    val old = match.resource
+                    return PreparedResource(old.syncKey, null, bytes, local, old, match)
                 }
                 val clean = it.encode()
                 PreparedResource(key, Content(
@@ -171,7 +182,8 @@ class ResourceImportService(
                             val verified = prepared.verified
                             if (content == null) {
                                 if (verified == null || verified.id != existing.id || verified.filename != existing.filename ||
-                                    verified.fileMd5 != existing.fileMd5) return@withTransaction null
+                                    verified.fileMd5 != existing.fileMd5 || prepared.sentMatch?.isCurrent() == false)
+                                    return@withTransaction null
                             } else {
                                 val file = File(targetDir, existing.filename)
                                 val equal = if (content.isAnimated) matchesBytes(file, content.bytes) else
@@ -211,6 +223,7 @@ class ResourceImportService(
                     }.also { keepFile = it != null && !it.isDuplicate }
                 }
                 if (result != null) {
+                    if (!result.isDuplicate) withContext(NonCancellable) { sentImages.remember(result.resourceId) }
                     TestLog.i(MODULE, "import ${if (result.isDuplicate) "去重命中" else "成功入库"}: ID=${result.resourceId}, syncKey=${result.syncKey}")
                     return result
                 }

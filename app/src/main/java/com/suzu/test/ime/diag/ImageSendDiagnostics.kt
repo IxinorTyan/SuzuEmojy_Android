@@ -61,6 +61,9 @@ object ImageSendDiagnostics {
         var pasteResult: Boolean? = null,
         var pasteException: String? = null,
         var providerOpen: String = "未发生",
+        var providerReader: String = "",
+        var protocolDetails: String = "",
+        var commandReply: String = "",
         var revokeOrDelete: String = ""
     ) {
         fun summary(): String = buildString {
@@ -83,6 +86,10 @@ object ImageSendDiagnostics {
             appendLine("5 秒后授权：$permissionAfter5s")
             appendLine("命令返回：${commandResult ?: "未执行"}")
             appendLine("Provider openFile：$providerOpen")
+            if (providerReader.isNotBlank()) appendLine("读取者：$providerReader")
+            if (protocolDetails.isNotBlank()) appendLine(protocolDetails)
+            if (commandReply.isNotBlank()) appendLine("微信回执：$commandReply")
+            if (commandException != null) appendLine("命令异常：$commandException")
             appendLine("撤销或删除：${revokeOrDelete.ifBlank { "未发生" }}")
             appendLine("分支：$branch，命令：$commandName")
             appendLine("URI：$uri")

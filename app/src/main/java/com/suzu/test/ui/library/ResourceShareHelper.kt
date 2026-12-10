@@ -10,7 +10,7 @@ import androidx.lifecycle.lifecycleScope
 import com.suzu.test.BuildConfig
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
-import com.suzu.test.ime.sender.PngToGifConverter
+import com.suzu.test.resource.StaticSendCache
 import com.suzu.test.share.SharePreferences
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -52,14 +52,9 @@ internal object ResourceShareHelper {
         // 动图保持原文件，避免单帧转换丢失动画。
         val convert = useGif && !resource.isAnimated && !resource.format.equals("gif", ignoreCase = true)
         val file = if (convert) {
-            val sendDir = File(context.cacheDir, "send").apply { mkdirs() }
-            File(sendDir, "share_${resource.fileMd5}.gif").also {
-                // 图库分享保留原始尺寸，不沿用 IME 直发的一百万像素限制。
-                if (!PngToGifConverter.isValidGif(it, Int.MAX_VALUE)) {
-                    check(PngToGifConverter.convertPngToGif({ original.inputStream() }, it, Int.MAX_VALUE)) {
-                        "单帧 GIF 转换失败，可长按分享切换原图"
-                    }
-                }
+            // 图库分享保留原始尺寸，不沿用 IME 直发的一百万像素限制。
+            checkNotNull(StaticSendCache.prepare(original, StaticSendCache.directory(context), Int.MAX_VALUE)) {
+                "单帧 GIF 转换失败，可长按分享切换原图"
             }
         } else original
         val uri = FileProvider.getUriForFile(context, BuildConfig.FILE_PROVIDER_AUTHORITY, file)

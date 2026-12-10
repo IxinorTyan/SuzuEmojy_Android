@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Suzu 微信直发实验</string>
+    <string name="ime_name">Suzu 微信直发实验</string>
+    <string name="accessibility_service_name">Suzu 微信直发实验辅助服务</string>
+</resources>

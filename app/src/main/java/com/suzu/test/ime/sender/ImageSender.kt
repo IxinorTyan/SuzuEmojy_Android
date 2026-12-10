@@ -21,6 +21,7 @@ import com.suzu.test.ime.config.KeyboardConfig
 import com.suzu.test.ime.diag.DebugSendTestConfig
 import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.log.TestLog
+import com.suzu.test.resource.StaticSendCache
 import com.suzu.test.share.SharePreferences
 import java.io.File
 import java.io.FileOutputStream
@@ -52,6 +53,26 @@ class ImageSender(private val context: Context) {
     )
     private val normalGrantTracker = ConcurrentHashMap<Uri, ActiveGrant>()
     private val fallbackLaunchedEvents = ConcurrentHashMap.newKeySet<String>()
+
+    /** Prepare a GIF for the authenticated WeChat sender; no sharing or paste fallback. */
+    internal fun prepareWechatImage(
+        item: ImageItem,
+        onPrepared: (Uri, File, ImageSendDiagnostics.Record) -> Unit,
+        onError: (Exception) -> Unit
+    ) {
+        actionExecutor.execute {
+            try {
+                val prepared = prepareValidatedUri(
+                    item, "com.tencent.mm", "com.tencent.mm", "微信新协议",
+                    isolatedExperiment = BuildConfig.WECHAT_SEND_EXPERIMENT, forceGif = true
+                )
+                mainHandler.post { onPrepared(prepared.uri, prepared.file, prepared.diagnostic) }
+            } catch (e: Exception) {
+                TestLog.e(MODULE, "微信图片准备失败", e)
+                mainHandler.post { onError(e) }
+            }
+        }
+    }
 
     /**
      * 白名单目标不走目标应用专用协议，直接交给系统分享选择器。
@@ -457,12 +478,12 @@ class ImageSender(private val context: Context) {
             context.startActivity(launchIntent)
             val entry = resolved.className
             record.branch = if (useSystemChooser) {
-                if (SharePreferences.targetPackage(context) == null) "系统分享选择器" else "默认应用分享"
+                if (SharePreferences.targets(context).isEmpty()) "系统分享选择器" else "常用应用分享"
             } else {
                 "H1β 直发 -> 通道B 发送给朋友/好友"
             }
             record.commandName = if (useSystemChooser) {
-                "ACTION_SEND(defaultSharePackage=${SharePreferences.targetPackage(context)})"
+                "ACTION_SEND(defaultSharePackages=${SharePreferences.targets(context).map { it.packageName }})"
             } else {
                 "Intent.ACTION_SEND(component=$entry)"
             }
@@ -510,7 +531,8 @@ class ImageSender(private val context: Context) {
         targetPkg: String,
         editorInfoPackage: String?,
         source: String,
-        isolatedExperiment: Boolean = false
+        isolatedExperiment: Boolean = false,
+        forceGif: Boolean = false
     ): PreparedResult {
         val sendDir = File(context.cacheDir, if (isolatedExperiment) "send/overlay-work" else "send")
             .apply { if (!exists()) mkdirs() }
@@ -523,13 +545,15 @@ class ImageSender(private val context: Context) {
         val sp = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
         // 默认值必须与 SettingsOtherActivity.DEFAULT_CONVERT_PNG_TO_GIF 保持 true，
         // 保证新用户未手动改动设置时，本页开关显示与实际发送行为一致。
-        val convertEnabled = sp.getBoolean("convert_png_to_gif_on_send", true)
+        val convertEnabled = forceGif || sp.getBoolean("convert_png_to_gif_on_send", true)
         val isOriginalGif = item.mimeType == "image/gif" ||
             (item is ImageItem.SuzuResource && item.format.equals("gif", ignoreCase = true))
         var actualFile: File? = null
         TestLog.i(MODULE, "[${record.eventId}] GIF preparation: enabled=$convertEnabled, originalGif=$isOriginalGif")
 
-        if (convertEnabled && !isOriginalGif) {
+        if (convertEnabled && !isOriginalGif && item is ImageItem.SuzuResource) {
+            actualFile = StaticSendCache.prepare(item.file, StaticSendCache.directory(context))
+        } else if (convertEnabled && !isOriginalGif) {
             val deterministicKey = when (item) {
                 is ImageItem.SuzuResource -> item.file.name.substringBeforeLast(".")
                 is ImageItem.AssetSample -> "asset_${item.assetFileName.substringBeforeLast(".")}"
@@ -554,6 +578,7 @@ class ImageSender(private val context: Context) {
         }
 
         if (convertEnabled && !isOriginalGif && actualFile == null) {
+            if (forceGif) error("静态图转 GIF 失败，本次未提交微信命令；请换小于 100 万像素的图片或原生 GIF")
             TestLog.w(MODULE, "[${record.eventId}] GIF 转换失败，回退发送原图: ${item.displayName}")
         }
         val finalFile: File
@@ -562,9 +587,9 @@ class ImageSender(private val context: Context) {
         if (actualFile != null) {
             finalFile = actualFile
             isCachedGif = true
-            // png2gif_* 位于 cache/send，是可清理的发送中间文件；
-            // 资源库源文件只在下面的 SuzuResource 分支中标记为不可删除。
-            deleteFileOnCleanup = true
+            // Library conversion caches also prove exact send/reimport matches.
+            // Keep them until the user clears the reusable conversion cache.
+            deleteFileOnCleanup = item !is ImageItem.SuzuResource
         } else if (item is ImageItem.SuzuResource) {
             // 资源库文件已经位于 filesDir/resources/，直接通过 FileProvider 授权读取，
             // 不再复制到 cache/send；源文件严禁交给发送清理逻辑删除。

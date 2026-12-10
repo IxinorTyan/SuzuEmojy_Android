@@ -228,7 +228,7 @@ class ResourcePackageImportService(
                         val result = when {
                             receivedFile != null -> resourceImportService.importSynced(assetBytes, resource.syncKey)
                             preserveOrder -> resourceImportService.importFromOrderedPackage(assetBytes)
-                            else -> resourceImportService.import(assetBytes)
+                            else -> resourceImportService.importFromPackage(assetBytes)
                         }
                         val resourceId = result.resourceId
                         if (resource.keywords.isNotBlank()) {
