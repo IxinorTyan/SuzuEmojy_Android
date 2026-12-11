@@ -12,7 +12,7 @@ object SharePreferences {
         context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
 
     fun useSingleFrameGif(context: Context): Boolean =
-        preferences(context).getBoolean("share_single_frame_gif", true)
+        preferences(context).getBoolean("share_single_frame_gif", false)
 
     fun toggleFormat(context: Context): Boolean {
         val enabled = !useSingleFrameGif(context)

@@ -120,7 +120,7 @@ class LibraryActivity : AppCompatActivity() {
             resourcesDir = resourcesDir,
             onItemClick = { resource ->
                 if (!isSelectionMode && !isSortingMode) {
-                    ResourceShareHelper.share(this, resource)
+                    openDetailActivity(resource)
                 }
             },
             onItemSelectToggle = { resource ->

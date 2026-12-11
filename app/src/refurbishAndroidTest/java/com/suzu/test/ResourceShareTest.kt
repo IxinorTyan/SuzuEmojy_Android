@@ -74,7 +74,7 @@ class ResourceShareTest {
     private fun bytes(intent: Intent) = context.contentResolver.openInputStream(stream(intent))!!.use { it.readBytes() }
 
     @Test fun staticFormatsShareAsSingleFrameGifWithReadableUri() {
-        assertTrue(SharePreferences.useSingleFrameGif(context))
+        assertFalse(SharePreferences.useSingleFrameGif(context))
         for (format in listOf("png", "jpg", "webp")) {
             val resource = image(format)
             val intent = ResourceShareHelper.prepareShareIntent(context, resource, true)
@@ -137,10 +137,20 @@ class ResourceShareTest {
     }
 
     @Test fun formatTogglePersistsAndCanSwitchBack() {
-        assertTrue(SharePreferences.useSingleFrameGif(context))
-        assertFalse(SharePreferences.toggleFormat(context))
-        assertFalse(SharePreferences.useSingleFrameGif(context.createConfigurationContext(context.resources.configuration)))
+        assertFalse(SharePreferences.useSingleFrameGif(context))
         assertTrue(SharePreferences.toggleFormat(context))
+        assertTrue(SharePreferences.useSingleFrameGif(context.createConfigurationContext(context.resources.configuration)))
+        assertFalse(SharePreferences.toggleFormat(context))
+    }
+
+    @Test fun defaultSharesPngWithoutConversionAndKeepsExplicitFormatChoice() {
+        val resource = image()
+        assertFalse(SharePreferences.useSingleFrameGif(context))
+        val shared = ResourceShareHelper.prepareShareIntent(context, resource, SharePreferences.useSingleFrameGif(context))
+        assertEquals("image/png", shared.type)
+        assertArrayEquals(File(context.filesDir, "resources/${resource.filename}").readBytes(), bytes(shared))
+        prefs.edit().putBoolean("share_single_frame_gif", true).commit()
+        assertTrue(SharePreferences.useSingleFrameGif(context))
     }
 
     @Test fun defaultApplicationSkipsChooserAndCanBeCleared() {
@@ -203,14 +213,14 @@ class ResourceShareTest {
             scenario.onActivity { activity ->
                 val button = activity.findViewById<View>(R.id.btnDetailShare)
                 assertTrue(button.performLongClick())
-                assertFalse(SharePreferences.useSingleFrameGif(activity))
-                assertEquals("分享（原图）", button.contentDescription)
-                assertTrue(button.performLongClick())
                 assertTrue(SharePreferences.useSingleFrameGif(activity))
+                assertEquals("分享（单帧 GIF）", button.contentDescription)
+                assertTrue(button.performLongClick())
+                assertFalse(SharePreferences.useSingleFrameGif(activity))
             }
             scenario.recreate()
             scenario.onActivity { activity ->
-                assertEquals("分享（单帧 GIF）", activity.findViewById<View>(R.id.btnDetailShare).contentDescription)
+                assertEquals("分享（原图）", activity.findViewById<View>(R.id.btnDetailShare).contentDescription)
             }
         }
     }

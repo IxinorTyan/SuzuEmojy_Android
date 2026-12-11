@@ -47,6 +47,7 @@ class LibraryInteractionTest {
     private val prefs get() = context.getSharedPreferences("app_settings", Context.MODE_PRIVATE)
 
     @Before fun createImages() = runBlocking {
+        prefs.edit().remove("share_single_frame_gif").commit()
         repeat(2) { index ->
             val token = "library_ui_${UUID.randomUUID()}"
             val file = File(context.filesDir, "resources/$token.png")
@@ -118,24 +119,27 @@ class LibraryInteractionTest {
         bitmap.recycle()
     }
 
-    @Test fun singleTapSharesAndLongPressOffersOriginalDetailPager() {
-        val monitor = runner.addMonitor(ResourceDetailActivity::class.java.name, null, false)
+    @Test fun singleTapOpensDetailPagerAndLongPressKeepsShareAndDetailActions() {
+        var monitor = runner.addMonitor(ResourceDetailActivity::class.java.name, null, false)
         try {
             ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
                 waitImage(scenario)
                 scenario.onActivity { image(it)!!.performClick() }
-                await { main { resumedShare() != null } }
-                assertEquals(0, monitor.hits)
-                closeSheet()
-                await { main { resumedShare() == null } }
+                val tappedDetail = runner.waitForMonitorWithTimeout(monitor, 5000) as ResourceDetailActivity
+                assertEquals(resources.first().id,
+                    tappedDetail.intent.getLongArrayExtra(ResourceDetailActivity.EXTRA_RESOURCE_IDS)!!.first())
+                assertEquals(0, tappedDetail.intent.getIntExtra(ResourceDetailActivity.EXTRA_START_POSITION, -1))
+                main { assertNull(resumedShare()); tappedDetail.finish() }
+                waitImage(scenario)
+                monitor = runner.addMonitor(ResourceDetailActivity::class.java.name, null, false)
                 scenario.onActivity { image(it)!!.performLongClick() }
                 await { main { action("detail") != null } }
                 main {
                     assertNotNull(action("share"))
                     assertNotNull(action("delete"))
                     assertTrue(action("share")!!.performLongClick())
-                    assertFalse(SharePreferences.useSingleFrameGif(context))
-                    assertEquals("分享（原图）", action("share")!!.findViewById<TextView>(R.id.actionLabel).text.toString())
+                    assertTrue(SharePreferences.useSingleFrameGif(context))
+                    assertEquals("分享（单帧 GIF）", action("share")!!.findViewById<TextView>(R.id.actionLabel).text.toString())
                     action("detail")!!.performClick()
                 }
                 val detail = runner.waitForMonitorWithTimeout(monitor, 5000) as ResourceDetailActivity
