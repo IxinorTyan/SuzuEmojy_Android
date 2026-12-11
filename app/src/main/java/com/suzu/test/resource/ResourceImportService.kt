@@ -14,6 +14,8 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
 
 data class ImportResult(
@@ -34,7 +36,9 @@ class ResourceImportService(
         private const val MODULE = "ResourceImportService"
     }
 
-    private val sentImages = SentImageMatch(context.cacheDir, targetDir, database.resourceDao())
+    private val sentImages = SentImageMatch(context, context.cacheDir, targetDir, database.resourceDao())
+    private val gifWarmup = Mutex()
+    private var gifsWarmed = false
 
     internal data class Content(
         val bytes: ByteArray,
@@ -43,7 +47,8 @@ class ResourceImportService(
         val pixelMd5: String?,
         val fileMd5: String,
         val width: Int,
-        val height: Int
+        val height: Int,
+        val gifIdentity: GifContentIdentity? = null
     )
 
     internal data class PreparedResource(
@@ -53,7 +58,9 @@ class ResourceImportService(
         val sourceBytes: ByteArray? = null,
         val local: Boolean = false,
         val verified: ResourceEntity? = null,
-        val sentMatch: SentImageMatch.Match? = null
+        val sentMatch: SentImageMatch.Match? = null,
+        val verifiedRevision: String? = null,
+        val allowLocalAliases: Boolean = true
     )
 
     suspend fun import(bytes: ByteArray): ImportResult = importPrepared(prepare(bytes))
@@ -72,6 +79,12 @@ class ResourceImportService(
 
     internal suspend fun prepare(bytes: ByteArray): PreparedResource = prepare(bytes, checkDuplicate = true, local = true)
 
+    internal suspend fun preparePackage(bytes: ByteArray, expectedKey: String? = null): PreparedResource {
+        val prepared = prepare(bytes, checkDuplicate = true, local = expectedKey == null, allowSentMatch = false)
+        if (expectedKey != null) require(prepared.syncKey == expectedKey) { "资源的 sync_key 校验失败" }
+        return prepared
+    }
+
     internal suspend fun prepareSyncAsset(bytes: ByteArray, expectedKey: String): Content =
         prepare(bytes, checkDuplicate = false, local = false).also {
             require(it.syncKey == expectedKey) { "资源的 sync_key 校验失败" }
@@ -80,17 +93,36 @@ class ResourceImportService(
     private suspend fun prepare(bytes: ByteArray, checkDuplicate: Boolean, local: Boolean,
         allowSentMatch: Boolean = local): PreparedResource {
         currentCoroutineContext().ensureActive()
-        if (ResourceHasher.isGif(bytes) && (!local || !ResourceCleaner.isSingleFrameGif(bytes))) {
+        val gif = ResourceHasher.isGif(bytes)
+        val coroutine = currentCoroutineContext()
+        val gifIdentity = if (gif) GifContentIdentity.read(bytes.inputStream()) { coroutine.ensureActive() } else null
+        if (gif && local && checkDuplicate && allowSentMatch && gifIdentity != null) {
+            gifWarmup.withLock {
+                if (!gifsWarmed) {
+                    ImportIdentityIndex(context, targetDir).use { it.warmGifs(database.resourceDao()) }
+                    gifsWarmed = true
+                }
+            }
+            ImportIdentityIndex(context, targetDir).use { index ->
+                index.findGif(bytes, database.resourceDao(), gifIdentity)?.let { old ->
+                    return PreparedResource(old.syncKey, null, bytes, local, old,
+                        verifiedRevision = ImportIdentityIndex.revision(File(targetDir, old.filename)))
+                }
+            }
+        }
+        if (gif && (!local || gifIdentity == null || !ResourceCleaner.isSingleFrameGif(bytes))) {
             return when (val clean = ResourceCleaner.passthroughGif(bytes)) {
                 is CleanResult.GifImage -> {
                     val key = "f:${clean.md5}"
                     val existing = if (checkDuplicate) database.resourceDao().getBySyncKey(key) else null
                     if (existing != null) {
                         if (local) require(matchesBytes(File(targetDir, existing.filename), bytes)) { "GIF identity collision" }
-                        PreparedResource(key, null, bytes, local, existing)
+                        PreparedResource(key, null, bytes, local, existing,
+                            verifiedRevision = ImportIdentityIndex.revision(File(targetDir, existing.filename)),
+                            allowLocalAliases = allowSentMatch)
                     } else PreparedResource(key, Content(
-                        clean.gifBytes, "GIF", true, null, clean.md5, clean.width, clean.height
-                    ), local = local)
+                        clean.gifBytes, "GIF", true, null, clean.md5, clean.width, clean.height, gifIdentity
+                    ), local = local, allowLocalAliases = allowSentMatch)
                 }
                 is CleanResult.UnsupportedFormat -> throw IllegalArgumentException("Unsupported format: ${clean.reason}")
                 else -> error("Expected GIF")
@@ -110,22 +142,27 @@ class ResourceImportService(
             else null
             if (existing != null) {
                 if (local) require(it.matches(File(targetDir, existing.filename))) { "PNG identity collision" }
-                PreparedResource(existing.syncKey, null, bytes, local, existing)
+                PreparedResource(existing.syncKey, null, bytes, local, existing,
+                    verifiedRevision = ImportIdentityIndex.revision(File(targetDir, existing.filename)),
+                    allowLocalAliases = allowSentMatch)
             } else {
                 // During migration (or when a paired library must keep a wire identity),
                 // the same source may still be stored at its original dimensions.
                 if (local && checkDuplicate && (it.wasScaled || ResourceHasher.isGif(bytes))) findUnscaled(bytes, key)?.let { old ->
-                    return PreparedResource(old.syncKey, null, bytes, local, old)
+                    return PreparedResource(old.syncKey, null, bytes, local, old,
+                        verifiedRevision = ImportIdentityIndex.revision(File(targetDir, old.filename)),
+                        allowLocalAliases = allowSentMatch)
                 }
                 if (allowSentMatch && checkDuplicate) sentImages.find(it)?.let { match ->
                     val old = match.resource
-                    return PreparedResource(old.syncKey, null, bytes, local, old, match)
+                    return PreparedResource(old.syncKey, null, bytes, local, old, match,
+                        ImportIdentityIndex.revision(File(targetDir, old.filename)))
                 }
                 val clean = it.encode()
                 PreparedResource(key, Content(
                     clean.pngBytes, "PNG", false, clean.md5, ResourceHasher.fileMd5(clean.pngBytes),
                     clean.width, clean.height
-                ), local = local)
+                ), local = local, allowLocalAliases = allowSentMatch)
             }
         }
     }
@@ -175,16 +212,20 @@ class ResourceImportService(
                     database.withTransaction {
                         val dao = database.resourceDao()
                         // Preparation may run ahead. Recheck identity under the write transaction.
-                        val existing = dao.getBySyncKey(prepared.syncKey) ?: content?.pixelMd5
+                        val exact = dao.getBySyncKey(prepared.syncKey) ?: content?.pixelMd5
                             ?.takeIf { prepared.local }?.let { dao.getResizedWithWireKey(WireOriginals.PREFIX, it) }
+                        val gifMatch = if (exact == null && prepared.local && prepared.allowLocalAliases && content?.gifIdentity != null)
+                            ImportIdentityIndex(context, targetDir).use { it.findGif(content.bytes, dao, content.gifIdentity) } else null
+                        val existing = exact ?: gifMatch
                         if (existing == null && content == null) return@withTransaction null
                         if (prepared.local && existing != null) {
                             val verified = prepared.verified
                             if (content == null) {
                                 if (verified == null || verified.id != existing.id || verified.filename != existing.filename ||
-                                    verified.fileMd5 != existing.fileMd5 || prepared.sentMatch?.isCurrent() == false)
+                                    verified.fileMd5 != existing.fileMd5 || prepared.sentMatch?.isCurrent() == false ||
+                                    prepared.verifiedRevision?.let { it != ImportIdentityIndex.revision(File(targetDir, existing.filename)) } == true)
                                     return@withTransaction null
-                            } else {
+                            } else if (gifMatch == null) {
                                 val file = File(targetDir, existing.filename)
                                 val equal = if (content.isAnimated) matchesBytes(file, content.bytes) else
                                     ResourceCleaner.decodeStatic(content.bytes)?.use { it.matches(file) } == true
@@ -216,6 +257,9 @@ class ResourceImportService(
                                 keywords = "",
                                 sortOrder = sortOrder
                             ))
+                            if (content.isAnimated) ImportIdentityIndex(context, targetDir).use {
+                                it.recordGif(checkNotNull(stagedFile), content.gifIdentity)
+                            }
                             ImportResult(id, filename, false, prepared.syncKey)
                         }
                         onImported(imported)
@@ -223,7 +267,9 @@ class ResourceImportService(
                     }.also { keepFile = it != null && !it.isDuplicate }
                 }
                 if (result != null) {
-                    if (!result.isDuplicate) withContext(NonCancellable) { sentImages.remember(result.resourceId) }
+                    if (!result.isDuplicate && content?.isAnimated == false) withContext(NonCancellable) {
+                        ImportIdentityIndex.rememberResource(context, File(targetDir, result.filename), content.fileMd5)
+                    }
                     TestLog.i(MODULE, "import ${if (result.isDuplicate) "去重命中" else "成功入库"}: ID=${result.resourceId}, syncKey=${result.syncKey}")
                     return result
                 }
@@ -231,7 +277,8 @@ class ResourceImportService(
                 if (!keepFile) stagedFile?.delete()
             }
             // A duplicate was deleted after preparation. Rebuild outside the transaction.
-            prepared = prepare(checkNotNull(prepared.sourceBytes), checkDuplicate = false, local = prepared.local)
+            prepared = prepare(checkNotNull(prepared.sourceBytes), checkDuplicate = false, local = prepared.local,
+                allowSentMatch = prepared.allowLocalAliases)
         }
     }
 

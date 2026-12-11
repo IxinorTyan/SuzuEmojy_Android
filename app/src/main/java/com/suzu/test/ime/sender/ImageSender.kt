@@ -552,7 +552,9 @@ class ImageSender(private val context: Context) {
         TestLog.i(MODULE, "[${record.eventId}] GIF preparation: enabled=$convertEnabled, originalGif=$isOriginalGif")
 
         if (convertEnabled && !isOriginalGif && item is ImageItem.SuzuResource) {
-            actualFile = StaticSendCache.prepare(item.file, StaticSendCache.directory(context))
+            actualFile = StaticSendCache.prepare(item.file, StaticSendCache.directory(context)) { gif, md5 ->
+                StaticSendCache.recordIdentity(context, item.file, gif, md5)
+            }
         } else if (convertEnabled && !isOriginalGif) {
             val deterministicKey = when (item) {
                 is ImageItem.SuzuResource -> item.file.name.substringBeforeLast(".")

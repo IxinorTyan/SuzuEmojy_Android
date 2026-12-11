@@ -15,6 +15,8 @@ import com.suzu.test.storage.CacheCleanManager
 import com.suzu.test.ui.import.ImportFailReason
 import com.suzu.test.ui.import.ImportItemRecord
 import com.suzu.test.ui.import.ImportItemType
+import com.suzu.test.ui.import.ImportPerformanceProbe
+import com.suzu.test.ui.import.forEachPreparedInOrder
 import android.provider.OpenableColumns
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
@@ -175,70 +177,52 @@ class ResourcePackageImportService(
 
                 val totalCount = resources.size.toLong()
 
-                for ((index, resource) in resources.withIndex()) {
+                val performance = ImportPerformanceProbe(context)
+                val parallelism = performance.measure(resources.size)
+                forEachPreparedInOrder(
+                    items = resources,
+                    parallelism = parallelism,
+                    parallelismLimit = performance::currentLimit,
+                    prepare = { resource ->
+                        val asset = zipFile.getEntry(resource.assetPath)
+                            ?: throw java.io.IOException("资源包文件不存在")
+                        val bytes = if (receivedFile == null) zipFile.getInputStream(asset).use { it.readBytes() }
+                            else ReceivedPackageValidation.readAsset(zipFile, asset)
+                        if (bytes.isEmpty()) throw java.io.IOException("资源文件为空")
+                        val prepared = try {
+                            Result.success(performance.withImageMemory(bytes) {
+                                resourceImportService.preparePackage(bytes, resource.syncKey.takeIf { receivedFile != null })
+                            })
+                        } catch (e: CancellationException) { throw e }
+                        catch (e: Exception) { Result.failure(e) }
+                        bytes to prepared
+                    }
+                ) { index, resource, preparation ->
                     ensureActive()
                     // 阶段三：逐项导入资源
                     onProgress(PackageImportStage.IMPORTING, index.toLong(), totalCount)
 
-                    val assetEntry = zipFile.getEntry(resource.assetPath)
-                    if (assetEntry == null) {
-                        failCount++
-                        records.add(
-                            ImportItemRecord(
-                                sourceUri = packageUri,
-                                type = ImportItemType.FAILED,
-                                syncKey = resource.syncKey,
-                                resourceId = null,
-                                filename = resource.displayName,
-                                existingResourceId = null,
-                                existingFilename = null,
-                                failReason = ImportFailReason.READ_FAILED,
-                                previewFilePath = null
-                            )
-                        )
-                        continue
-                    }
-
-                    val assetBytes = if (receivedFile == null) zipFile.getInputStream(assetEntry).use { it.readBytes() }
-                        else ReceivedPackageValidation.readAsset(zipFile, assetEntry)
-                    if (assetBytes.isEmpty()) {
-                        failCount++
-                        records.add(
-                            ImportItemRecord(
-                                sourceUri = packageUri,
-                                type = ImportItemType.FAILED,
-                                syncKey = resource.syncKey,
-                                resourceId = null,
-                                filename = resource.displayName,
-                                existingResourceId = null,
-                                existingFilename = null,
-                                failReason = ImportFailReason.READ_FAILED,
-                                previewFilePath = null
-                            )
-                        )
-                        continue
-                    }
-
-                    val previewFilePath = if (receivedFile == null) createPreviewTempFile(resource, assetBytes) else null
-                    if (previewFilePath != null) {
-                        previewTempPaths.add(previewFilePath)
+                    var previewFilePath: String? = null
+                    fun retainSourcePreview() {
+                        if (receivedFile == null) preparation.getOrNull()?.first?.let { bytes ->
+                            previewFilePath = createPreviewTempFile(resource, bytes)
+                            previewFilePath?.let { previewTempPaths.add(it) }
+                        }
                     }
 
                     try {
-                        val result = when {
-                            receivedFile != null -> resourceImportService.importSynced(assetBytes, resource.syncKey)
-                            preserveOrder -> resourceImportService.importFromOrderedPackage(assetBytes)
-                            else -> resourceImportService.importFromPackage(assetBytes)
-                        }
-                        val resourceId = result.resourceId
-                        if (resource.keywords.isNotBlank()) {
-                            database.withTransaction {
+                        val prepared = preparation.getOrThrow().second.getOrThrow()
+                        val result = resourceImportService.importPrepared(prepared,
+                            recordDuplicateUse = receivedFile == null && !preserveOrder) { imported ->
+                            if (resource.keywords.isNotBlank()) {
                                 val dao = database.resourceDao()
-                                val existing = dao.getById(resourceId)
-                                if (existing != null) dao.updateKeywords(resourceId, KeywordUtils.mergeTags(existing.keywords, resource.keywords))
+                                val existing = checkNotNull(dao.getById(imported.resourceId))
+                                dao.updateKeywords(existing.id, KeywordUtils.mergeTags(existing.keywords, resource.keywords))
                             }
                         }
+                        val resourceId = result.resourceId
                         if (result.isDuplicate) {
+                            retainSourcePreview()
                             duplicateCount++
                             records.add(
                                 ImportItemRecord(
@@ -266,7 +250,8 @@ class ResourcePackageImportService(
                                     existingResourceId = null,
                                     existingFilename = null,
                                     failReason = null,
-                                    previewFilePath = previewFilePath
+                                    previewFilePath = if (receivedFile == null)
+                                        File(context.filesDir, "resources/${result.filename}").absolutePath else null
                                 )
                             )
                         }
@@ -280,9 +265,11 @@ class ResourcePackageImportService(
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: Exception) {
+                        retainSourcePreview()
                         TestLog.e(MODULE, "导入资源失败: asset=${resource.assetPath}, error=${e.message}", e)
                         failCount++
                         val reason = when {
+                            e is java.io.IOException || e is SecurityException -> ImportFailReason.READ_FAILED
                             e.message?.contains("Unsupported format", ignoreCase = true) == true -> ImportFailReason.UNSUPPORTED_OTHER
                             e.message?.contains("decode", ignoreCase = true) == true -> ImportFailReason.DECODE_FAILED
                             else -> ImportFailReason.UNKNOWN

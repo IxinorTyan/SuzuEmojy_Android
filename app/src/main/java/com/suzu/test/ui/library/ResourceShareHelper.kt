@@ -53,7 +53,9 @@ internal object ResourceShareHelper {
         val convert = useGif && !resource.isAnimated && !resource.format.equals("gif", ignoreCase = true)
         val file = if (convert) {
             // 图库分享保留原始尺寸，不沿用 IME 直发的一百万像素限制。
-            checkNotNull(StaticSendCache.prepare(original, StaticSendCache.directory(context), Int.MAX_VALUE)) {
+            checkNotNull(StaticSendCache.prepare(original, StaticSendCache.directory(context), Int.MAX_VALUE) { gif, md5 ->
+                StaticSendCache.recordIdentity(context, original, gif, md5)
+            }) {
                 "单帧 GIF 转换失败，可长按分享切换原图"
             }
         } else original

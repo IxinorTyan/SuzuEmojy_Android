@@ -8,6 +8,7 @@ import com.suzu.test.databinding.DialogExportProgressBinding
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
+import com.suzu.test.resource.ImportIdentityIndex
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -96,6 +97,7 @@ object ResourceDeleteHelper {
                                 dao.deleteByIds(ids) to current
                             }
 
+                            ImportIdentityIndex.invalidate(resourcesDir, currentFiles.map { it.filename })
                             if (affected != batch.size) {
                                 TestLog.w(
                                     MODULE,

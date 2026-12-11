@@ -12,6 +12,7 @@ import com.suzu.test.db.entity.LanSyncStateEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.PackageIcons
+import com.suzu.test.resource.ImportIdentityIndex
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
@@ -289,6 +290,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
             deleting
         }
         prepared.committed = true
+        ImportIdentityIndex.invalidate(resourceDir, removed.map { it.filename })
         // Room is the source of truth. A crash here cannot reintroduce deleted rows.
         if (removed.isNotEmpty()) {
             val trash = File(context.filesDir, "lan-sync-trash/$revision")

@@ -42,10 +42,13 @@ interface ResourceDao {
     @Query("SELECT * FROM resources WHERE pixel_md5 = :pixelMd5")
     suspend fun getByPixelMd5(pixelMd5: String): ResourceEntity?
 
-    @Query("""SELECT r.* FROM lan_sync_state s JOIN resources r
-        ON r.id = CAST(SUBSTR(s.`key`, LENGTH(:prefix) + 1) AS INTEGER)
-        WHERE s.`key` GLOB :prefix || '*' AND r.pixel_md5 = :pixelMd5 ORDER BY r.id LIMIT 1""")
+    @Query("""SELECT r.* FROM resources r WHERE r.pixel_md5 = :pixelMd5
+        AND EXISTS (SELECT 1 FROM lan_sync_state s WHERE s.`key` = :prefix || r.id)
+        ORDER BY r.id LIMIT 1""")
     suspend fun getResizedWithWireKey(prefix: String, pixelMd5: String): ResourceEntity?
+
+    @Query("SELECT * FROM resources WHERE id > :afterId ORDER BY id LIMIT :limit")
+    suspend fun getImportIndexBatch(afterId: Long, limit: Int = 64): List<ResourceEntity>
 
     @Query("SELECT * FROM resources WHERE file_md5 = :fileMd5")
     suspend fun getByFileMd5(fileMd5: String): ResourceEntity?

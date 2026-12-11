@@ -26,7 +26,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         RecentHistoryEntity::class,
         LanSyncStateEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = true
 )
 abstract class SuzuDatabase : RoomDatabase() {
@@ -39,6 +39,13 @@ abstract class SuzuDatabase : RoomDatabase() {
 
     companion object {
         private const val DB_NAME = "suzu_emojy.db"
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("CREATE INDEX index_resources_pixel_md5 ON resources (pixel_md5)")
+                db.execSQL("CREATE INDEX index_resources_width_height ON resources (width, height)")
+            }
+        }
 
         val MIGRATION_4_5 = object : Migration(4, 5) {
             override fun migrate(db: SupportSQLiteDatabase) {
@@ -92,7 +99,7 @@ abstract class SuzuDatabase : RoomDatabase() {
                     SuzuDatabase::class.java,
                     DB_NAME
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .build()
                 INSTANCE = instance
                 instance

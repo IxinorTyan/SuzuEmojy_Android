@@ -110,7 +110,10 @@ internal class LibraryRefurbish(
                     }
                 } finally { temp.delete() }
                 scan = next
-                if (replaced) afterCommit(row.id)
+                if (replaced) {
+                    ImportIdentityIndex.invalidate(resources, listOf(row.name))
+                    afterCommit(row.id)
+                }
             }
         }
     }

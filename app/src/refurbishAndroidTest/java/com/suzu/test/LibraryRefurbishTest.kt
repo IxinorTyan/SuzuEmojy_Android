@@ -331,7 +331,8 @@ class LibraryRefurbishTest {
                     arrayOf(filename, "p:$pixel", pixel, ResourceHasher.fileMd5(bytes), bytes.size))
                 db.execSQL("INSERT INTO resource_categories VALUES (8, 7, 3, 1000)")
             }
-            Room.databaseBuilder(context, SuzuDatabase::class.java, name).addMigrations(SuzuDatabase.MIGRATION_4_5)
+            Room.databaseBuilder(context, SuzuDatabase::class.java, name)
+                .addMigrations(SuzuDatabase.MIGRATION_4_5, SuzuDatabase.MIGRATION_5_6)
                 .build().withDatabase { db ->
                     assertEquals(1200, db.resourceDao().getById(8)!!.width)
                     LibraryRefurbish(root).run(db)

@@ -17,10 +17,14 @@ internal object StaticSendCache {
     }
 
     @Synchronized
-    fun prepare(source: File, directory: File, maxPixelCount: Int = 1_000_000): File? {
+    fun prepare(source: File, directory: File, maxPixelCount: Int = 1_000_000,
+        onPrepared: (File, String) -> Unit = { _, _ -> }): File? {
         val sourceMd5 = source.inputStream().use { ResourceHasher.fileMd5(it) }
         val target = path(source, sourceMd5, directory)
-        if (PngToGifConverter.isValidGif(target, maxPixelCount)) return target
+        if (PngToGifConverter.isValidGif(target, maxPixelCount)) {
+            onPrepared(target, sourceMd5)
+            return target
+        }
         directory.mkdirs()
         val pending = File.createTempFile(".static-send-", ".part", directory)
         try {
@@ -29,7 +33,13 @@ internal object StaticSendCache {
                 "发送转换期间原图已变化"
             }
             check(pending.renameTo(target)) { "无法保存发送缓存" }
+            onPrepared(target, sourceMd5)
             return target
         } finally { pending.delete() }
+    }
+
+    fun recordIdentity(context: Context, source: File, gif: File, sourceMd5: String) {
+        if (source.parentFile?.canonicalFile != File(context.filesDir, "resources").canonicalFile) return
+        ImportIdentityIndex(context, source.parentFile!!).use { it.recordSend(source, sourceMd5, gif) }
     }
 }

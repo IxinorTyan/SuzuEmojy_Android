@@ -10,7 +10,9 @@ import androidx.room.PrimaryKey
     indices = [
         Index(value = ["filename"], unique = true),
         Index(value = ["sync_key"], unique = true),
-        Index(value = ["sort_order"])
+        Index(value = ["sort_order"]),
+        Index(value = ["pixel_md5"]),
+        Index(value = ["width", "height"])
     ]
 )
 data class ResourceEntity(

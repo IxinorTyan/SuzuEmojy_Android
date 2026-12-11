@@ -103,10 +103,11 @@ class SendRoundtripTest {
         val sender = ImageSender(context)
         try {
             val method = ImageSender::class.java.getDeclaredMethod("prepareValidatedUri", ImageItem::class.java,
-                String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType)
+                String::class.java, String::class.java, String::class.java, Boolean::class.javaPrimitiveType,
+                Boolean::class.javaPrimitiveType)
             method.isAccessible = true
             val prepared = method.invoke(sender, ImageItem.SuzuResource(row.id, File(images, row.filename),
-                row.format, false, row.filename, "image/png"), context.packageName, context.packageName, "roundtrip-test", false)
+                row.format, false, row.filename, "image/png"), context.packageName, context.packageName, "roundtrip-test", false, false)
             val file = prepared.javaClass.getDeclaredField("file").apply { isAccessible = true }.get(prepared) as File
             val cleanup = prepared.javaClass.getDeclaredField("deleteFileOnCleanup").apply { isAccessible = true }.getBoolean(prepared)
             assertEquals(shared, file)
