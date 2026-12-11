@@ -9,7 +9,7 @@
 [![License: GPL v3](https://img.shields.io/badge/License-GPLv3-blue.svg)](LICENSE)
 [![Android](https://img.shields.io/badge/Platform-Android%208.0%2B%20(API%2026%2B)-green.svg)](https://developer.android.com)
 [![Kotlin](https://img.shields.io/badge/Kotlin-1.9%2B-purple.svg)](https://kotlinlang.org)
-[![Version](https://img.shields.io/badge/Version-v1.8.5-orange.svg)](https://github.com/IxinorTyan/SuzuEmojy_Android/releases)
+[![Version](https://img.shields.io/badge/Version-v1.8.6-orange.svg)](https://github.com/IxinorTyan/SuzuEmojy_Android/releases)
 [![Target SDK](https://img.shields.io/badge/Target%20SDK-34-brightgreen.svg)](https://developer.android.com)
 
 [功能特性](#-功能特性) • [快速开始](#-快速开始) • [核心架构](#-技术架构) • [构建与编译](#-构建与运行) • [已知限制](#-已知限制与免责声明) • [交流反馈](#-交流与支持)
