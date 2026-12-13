@@ -45,9 +45,10 @@ internal class ImeSwitchAttempt(val startedAt: Long) {
     // Do not reopen a keyboard here: only restore selection for a failed own-IME handoff.
     fun shouldRestoreOnFinish(toOwnIme: Boolean, destinationSelected: Boolean, ownImeVisible: Boolean): Boolean =
         !completed && toOwnIme && destinationSelected && !ownImeVisible
-    fun takeClick(now: Long, targetReady: Boolean, targetVisible: Boolean): Boolean {
+    fun takeClick(now: Long, targetReady: Boolean, targetVisible: Boolean, hasOriginalNode: Boolean = false): Boolean {
         if (cancelled || expired(now) || !targetReady || targetVisible || clicks >= 2) return false
-        if (now - startedAt < 500L || lastClickAt?.let { now - it < 300L } == true ||
+        val recoveryDelay = if (hasOriginalNode) 180L else 500L
+        if (now - startedAt < recoveryDelay || lastClickAt?.let { now - it < 300L } == true ||
             lastShowRequestAt?.let { now - it < 300L } == true ||
             lastHiddenAt?.let { now - it < 80L } == true) return false
         clicks++

@@ -72,6 +72,32 @@ class ImeHandoffCoordinatorTest {
         assertEquals(0, platform.searchClears)
     }
 
+    @Test fun directSwitchRecoversOriginalEditorAndRevealsBeforeStabilityCheck() = runTest {
+        val platform = FakePlatform()
+        val handoff = coordinator(platform)
+        handoff.openFromEditor()
+        advanceTimeBy(550)
+        assertEquals(listOf(savedEditor), platform.clickedEditors)
+        platform.ownVisible = true
+        runCurrent()
+        assertFalse(platform.covered)
+        assertTrue(handoff.isPending())
+        advanceUntilIdle()
+        assertFalse(handoff.isPending())
+    }
+
+    @Test fun cancelledSwitchRemovesCoverWithoutClicking() = runTest {
+        val platform = FakePlatform()
+        val handoff = coordinator(platform)
+        handoff.openFromEditor()
+        runCurrent()
+        assertTrue(platform.covered)
+        handoff.cancel()
+        assertFalse(platform.covered)
+        advanceUntilIdle()
+        assertEquals(0, platform.clicks)
+    }
+
     @Test fun boundImeGetsRecoveryRequestBeforeAnyEditorClick() = runTest {
         val platform = FakePlatform().apply { ownBound = true }
         val handoff = coordinator(platform)
@@ -140,6 +166,10 @@ class ImeHandoffCoordinatorTest {
         ImeHandoffCoordinator(this, StandardTestDispatcher(testScheduler), { testScheduler.currentTime }, platform)
 
     private inner class FakePlatform : ImeHandoffCoordinator.Platform {
+        var covered = false
+        override suspend fun showCover() { covered = true }
+        override fun revealKeyboard(recovered: Boolean) { covered = false }
+        override fun hideCover() { covered = false }
         override val ownPackage = "example.suzu"
         var selected: String? = textIme
         var focused: ImeHost? = chat
