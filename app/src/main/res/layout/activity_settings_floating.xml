@@ -1489,7 +1489,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="仅分类夹"
+                        android:text="仅分组"
                         android:textSize="13sp"
                         android:textColor="@color/ui_ink" />
 
@@ -1498,7 +1498,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1.2"
-                        android:text="tag和分类夹"
+                        android:text="tag和分组"
                         android:textSize="13sp"
                         android:textColor="@color/ui_ink" />
                 </RadioGroup>

@@ -155,7 +155,7 @@ class CategoryBarController(
 
         val add = ItemLibraryCategoryTabBinding.inflate(inflater, container, false)
         add.categoryCover.bindSymbol(R.drawable.ic_library_add_category, compact = true)
-        add.root.contentDescription = "新建分类夹"
+        add.root.contentDescription = "新建分组"
         add.root.setOnClickListener { dialogHelper.showCreateCategoryDialog() }
         container.addView(add.root)
     }

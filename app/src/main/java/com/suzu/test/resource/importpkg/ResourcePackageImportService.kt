@@ -426,7 +426,7 @@ class ResourcePackageImportService(
             val ref = obj.optInt("ref", -1)
             val name = obj.optString("name").trim()
             if (ref > 0 && name.isNotEmpty()) {
-                require(seenRefs.add(ref)) { "分类夹引用重复" }
+                require(seenRefs.add(ref)) { "分组引用重复" }
                 result.add(CatalogCategory(ref = ref, name = name, icon = obj.optJSONObject("icon")))
             }
         }

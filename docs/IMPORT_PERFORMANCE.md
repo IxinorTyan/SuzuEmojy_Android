@@ -24,7 +24,7 @@
 
 ## ZIP 导入
 
-ZIP 与相册／文件夹复用 `forEachPreparedInOrder`、`ImportPerformanceProbe` 和 `ImportPreparationBudget`：按手机测评、可用内存和温度选择有界并行预处理，消费端仍按包内顺序逐项提交。关键词与资源在同一短事务提交；分类夹、图标、重复项使用次数和 `preserves_order` 语义保持不变。
+ZIP 与相册／文件夹复用 `forEachPreparedInOrder`、`ImportPerformanceProbe` 和 `ImportPreparationBudget`：按手机测评、可用内存和温度选择有界并行预处理，消费端仍按包内顺序逐项提交。关键词与资源在同一短事务提交；分组、图标、重复项使用次数和 `preserves_order` 语义保持不变。
 
 新增图片使用正式资源作为结果预览，不再复制一份源图到缓存；重复项和解码失败项仍保留源图预览。预览清理只删除 `cacheDir/import_previews` 下的文件，不删除正式资源。取消后等待预处理子任务结束再关闭 ZIP，未提交的暂存文件继续清理。
 

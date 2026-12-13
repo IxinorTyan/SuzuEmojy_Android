@@ -260,7 +260,7 @@ class LibraryActivity : AppCompatActivity() {
                 database.categoryDao().getAllCategories()
             }
             if (categories.isEmpty()) {
-                Toast.makeText(this@LibraryActivity, "暂无自定义分类夹可排序", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LibraryActivity, "暂无自定义分组可排序", Toast.LENGTH_SHORT).show()
                 categoryReorderOpening = false
                 return@launch
             }
@@ -512,7 +512,7 @@ class LibraryActivity : AppCompatActivity() {
     private fun showBatchOperationMenu() {
         SuzuActionMenu.show(this, "批量操作", listOf(
             SuzuAction("keywords", "关键词", R.drawable.ic_edit_24) { showBatchKeywordsDialog() },
-            SuzuAction("categories", "分类夹", R.drawable.ic_category_default) { showBatchCategoryDialog() },
+            SuzuAction("categories", "分组", R.drawable.ic_category_default) { showBatchCategoryDialog() },
             SuzuAction("export", "导出", R.drawable.ic_export_simple) { handleBatchExport() }
         ))
     }
@@ -600,20 +600,20 @@ class LibraryActivity : AppCompatActivity() {
                 database.categoryDao().getAllCategories()
             }
             if (allCats.isEmpty()) {
-                Toast.makeText(this@LibraryActivity, "暂无可用分类夹，请先在分类夹栏新建分类夹", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@LibraryActivity, "暂无可用分组，请先在分组栏新建分组", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
             val actions = mutableListOf(
-                SuzuAction("add", "添加到分类夹", R.drawable.ic_library_add_category) {
+                SuzuAction("add", "添加到分组", R.drawable.ic_library_add_category) {
                     showSelectTargetCategoryDialog(targetIds, allCats)
                 }
             )
             if (isSpecificCategory) {
                 val catName = withContext(Dispatchers.IO) {
-                    database.categoryDao().getCategoryById(currentCatId)?.name ?: "当前分类夹"
+                    database.categoryDao().getCategoryById(currentCatId)?.name ?: "当前分组"
                 }
-                actions.add(SuzuAction("remove", "从当前分类夹「$catName」移出", R.drawable.ic_batch_delete, destructive = true) {
+                actions.add(SuzuAction("remove", "从当前分组「$catName」移出", R.drawable.ic_batch_delete, destructive = true) {
                     executeBatchRemoveFromCurrentCategory(targetIds, currentCatId)
                 })
             }
@@ -623,7 +623,7 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     private fun showSelectTargetCategoryDialog(targetIds: List<Long>, allCats: List<CategoryEntity>) {
-        CategoryRows.pickOne(this, lifecycleScope, "选择要添加到的目标分类夹", allCats) { targetCat ->
+        CategoryRows.pickOne(this, lifecycleScope, "选择要添加到的目标分组", allCats) { targetCat ->
             lifecycleScope.launch {
                 val addedCount = withContext(Dispatchers.IO) {
                     database.resourceCategoryDao().addResourcesToCategoryBatch(targetIds, targetCat.id)
@@ -638,7 +638,7 @@ class LibraryActivity : AppCompatActivity() {
             val removedCount = withContext(Dispatchers.IO) {
                 database.resourceCategoryDao().removeResourcesFromCategoryBatch(currentCatId, targetIds)
             }
-            Toast.makeText(this@LibraryActivity, "已从该分类夹移出 $removedCount 张表情", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@LibraryActivity, "已从该分组移出 $removedCount 张表情", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -730,9 +730,9 @@ class LibraryActivity : AppCompatActivity() {
         } else {
             val catId = selection.toLongOrNull()
             if (catId != null) {
-                categoryController.getCategoryName(catId) ?: "分类夹"
+                categoryController.getCategoryName(catId) ?: "分组"
             } else {
-                "分类夹"
+                "分组"
             }
         }
         binding.pageHeading.tvTitle.text = title
@@ -764,7 +764,7 @@ class LibraryActivity : AppCompatActivity() {
                     }) { ResourceShareHelper.share(this@LibraryActivity, resource) },
                 SuzuAction("detail", "详情", R.drawable.ic_info_24) { openDetailActivity(resource) },
                 SuzuAction("keywords", "编辑关键词", R.drawable.ic_edit_24, newGroup = true) { showEditKeywordsDialog(resource) },
-                SuzuAction("categories", "分类夹", R.drawable.ic_category_default) { showCategoryAssignmentDialog(resource) },
+                SuzuAction("categories", "分组", R.drawable.ic_category_default) { showCategoryAssignmentDialog(resource) },
                 SuzuAction("front", "移动到最前", R.drawable.ic_batch_top, newGroup = true) { moveSingleResourceToEdge(resource.id, true) },
                 SuzuAction("back", "移动到最后", R.drawable.ic_batch_bottom) { moveSingleResourceToEdge(resource.id, false) },
                 SuzuAction("sort", "调整位置", R.drawable.ic_reorder_24) { enterSortingMode() },
@@ -831,8 +831,8 @@ class LibraryActivity : AppCompatActivity() {
             }
             if (allCats.isEmpty()) {
                 AlertDialog.Builder(this@LibraryActivity)
-                    .setTitle("分类夹")
-                    .setMessage("暂无任何自定义分类夹，请先在顶部「+」创建分类夹")
+                    .setTitle("分组")
+                    .setMessage("暂无任何自定义分组，请先在顶部「+」创建分组")
                     .setPositiveButton("确定", null)
                     .show()
                 return@launch

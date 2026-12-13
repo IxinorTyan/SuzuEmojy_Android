@@ -59,7 +59,7 @@ class PackageBatchExportTest {
             ActivityScenario.launch(ExportActivity::class.java).use { scenario ->
                 scenario.onActivity {
                     val card = it.findViewById<View>(R.id.btnExportSeparately)
-                    assertEquals("按分类夹分别导出", card.findViewById<TextView>(R.id.actionTitle).text.toString())
+                    assertEquals("按分组分别导出", card.findViewById<TextView>(R.id.actionTitle).text.toString())
                     card.performClick()
                 }
                 names.forEach(::selectCategory)

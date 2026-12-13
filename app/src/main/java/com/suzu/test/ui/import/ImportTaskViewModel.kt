@@ -254,10 +254,10 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
             currentCoroutineContext().ensureActive()
             val destination = if (attachedNames.isEmpty()) "" else {
                 val names = attachedNames.take(5).joinToString("") { "「$it」" }
-                if (attachedNames.size > 5) "（已归入${names}等 ${attachedNames.size} 个分类夹）"
+                if (attachedNames.size > 5) "（已归入${names}等 ${attachedNames.size} 个分组）"
                 else "（已归入$names）"
             }
-            val presetWarning = if (presetDeleted) "\n原目标分类夹已不存在，已跳过该分类夹。" else ""
+            val presetWarning = if (presetDeleted) "\n原目标分组已不存在，已跳过该分组。" else ""
             val scanWarning = formatUnreadableDirectories(unreadableDirectories)
             val summary = "新增 $successCount 张，重复 $duplicateCount 张，失败 $failCount 张$destination" +
                 presetWarning + if (scanWarning.isNotEmpty()) "\n$scanWarning" else ""
@@ -272,7 +272,7 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
                     try {
                         ImportCategoryIcons.assignMissing(app, database, attachedCategoryIds)
                     } catch (e: Exception) {
-                        TestLog.w(MODULE, "补充分类夹图标失败: ${e.message}")
+                        TestLog.w(MODULE, "补充分组图标失败: ${e.message}")
                     }
                 }
             }

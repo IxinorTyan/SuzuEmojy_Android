@@ -201,7 +201,7 @@ class LibraryInteractionTest {
             await { main { action("detail") != null } }
             screenshot("resource-menu-dark.png")
             closeSheet()
-            val category = CategoryEntity(id = 123456, name = "测试分类夹", iconPath = "text:⭐")
+            val category = CategoryEntity(id = 123456, name = "测试分组", iconPath = "text:⭐")
             var reordered = false
             scenario.onActivity {
                 CategoryDialogHelper(it, it.lifecycleScope, onReorderCategories = { reordered = true })

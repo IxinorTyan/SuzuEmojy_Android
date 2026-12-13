@@ -18,7 +18,7 @@
             android:layout_width="0dp"
             android:layout_height="wrap_content"
             android:layout_weight="1"
-            android:text="调整分类夹顺序"
+            android:text="调整分组顺序"
             android:textStyle="bold"
             android:textSize="16sp"
             android:textColor="#333333" />
@@ -49,7 +49,7 @@
         android:layout_height="wrap_content"
         android:paddingHorizontal="16dp"
         android:paddingBottom="8dp"
-        android:text="长按缩略图并拖动，调整分类夹排列顺序"
+        android:text="长按缩略图并拖动，调整分组排列顺序"
         android:textSize="12sp"
         android:textColor="@color/ui_subtle" />
 

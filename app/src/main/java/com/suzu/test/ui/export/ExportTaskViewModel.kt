@@ -57,7 +57,7 @@ class ExportTaskViewModel(application: Application, private val savedState: Save
             val database = DatabaseProvider.getDatabase(app)
             val ids = categoryIds.toSet()
             val categories = database.categoryDao().getAllCategories().filter { it.id in ids }
-            require(categories.isNotEmpty() && categories.size == ids.size) { "分类夹已变化，请重新选择" }
+            require(categories.isNotEmpty() && categories.size == ids.size) { "分组已变化，请重新选择" }
             val directory = PackageExportDirectory(app.contentResolver, tree)
             val service = ResourcePackageExportService(app, database)
             var skipped = 0

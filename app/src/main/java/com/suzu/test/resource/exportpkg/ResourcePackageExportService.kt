@@ -70,7 +70,7 @@ class ResourcePackageExportService(
     ): PackageExportSummary {
         val packageBaseName = normalizePackageName(packageName)
         val exportAll = exportScope == PackageExportScope.ALL
-        require(exportAll || selectedCategoryIds.isNotEmpty()) { "请至少选择一个分类夹" }
+        require(exportAll || selectedCategoryIds.isNotEmpty()) { "请至少选择一个分组" }
         val resourcesDir = File(context.filesDir, "resources")
         val resourceDao = database.resourceDao()
         val categoryDao = database.categoryDao()

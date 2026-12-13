@@ -61,7 +61,7 @@ object KeywordUtils {
 
     /**
      * 统一匹配函数：全项目单一入口
-     * 匹配范围：按 searchScope 决定匹配 tag(keywords)、分类夹(categoryNames)、或二者皆匹配
+     * 匹配范围：按 searchScope 决定匹配 tag(keywords)、分组(categoryNames)、或二者皆匹配
      * 严格不匹配 filename
      */
     fun matches(

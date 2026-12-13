@@ -10,7 +10,7 @@ private const val SAVING_START = 950
 internal data class ExportProgress(val message: String, val current: Int, val total: Int)
 
 internal data class ExportPosition(val index: Int = 0, val count: Int = 1, val categoryName: String? = null) {
-    fun reading() = display("正在读取分类夹和表情列表…", 0)
+    fun reading() = display("正在读取分组和表情列表…", 0)
 
     fun display(update: PackageExportProgress): ExportProgress = when (update.stage) {
         PackageExportStage.PACKING -> display("已检查 ${update.completed}/${update.total} 张表情\n${update.filename}",

@@ -97,10 +97,10 @@ class TestImageIME : InputMethodService() {
     private fun destroySearchCategory() {
         if (com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value != null) {
             if (com.suzu.test.floating.ImeSearchStateHolder.isSearchLaunching()) {
-                TestLog.i(MODULE, "处于搜索拉起保护期内，跳过销毁临时搜索分类夹")
+                TestLog.i(MODULE, "处于搜索拉起保护期内，跳过销毁临时搜索分组")
                 return
             }
-            TestLog.i(MODULE, "收起自研 IME，直接销毁临时搜索分类夹")
+            TestLog.i(MODULE, "收起自研 IME，直接销毁临时搜索分组")
             com.suzu.test.floating.ImeSearchStateHolder.clearSearch()
         }
     }

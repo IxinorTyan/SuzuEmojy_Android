@@ -284,7 +284,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                 database.categoryDao().getAllCategories()
             }
             if (allCats.isEmpty()) {
-                Toast.makeText(this@ResourceDetailActivity, "暂无分类夹，请先在资源库创建分类夹", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@ResourceDetailActivity, "暂无分组，请先在资源库创建分组", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
@@ -324,7 +324,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                 }
             }
             updateUIForPosition(currentPosition)
-            Toast.makeText(this@ResourceDetailActivity, "分类夹设置已保存", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this@ResourceDetailActivity, "分组设置已保存", Toast.LENGTH_SHORT).show()
         }
     }
 

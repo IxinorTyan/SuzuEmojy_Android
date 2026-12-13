@@ -127,17 +127,17 @@ class ExportActivity : AppCompatActivity() {
             val categories = loadCategories()
 
             if (categories.isEmpty()) {
-                Toast.makeText(this@ExportActivity, "当前没有可导出的分类夹", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this@ExportActivity, "当前没有可导出的分组", Toast.LENGTH_SHORT).show()
                 return@launch
             }
 
-            val title = if (separately) "按分类夹分别导出" else "导出指定分类夹"
+            val title = if (separately) "按分组分别导出" else "导出指定分组"
             CategoryRows.pickMany(this@ExportActivity, lifecycleScope, title, categories,
                 initiallyChecked = pendingSelectedCategoryIds.toSet(), positive = "继续", requireSelection = true) { chosen ->
                 pendingSelectedCategoryIds = chosen.toList()
                 pendingExportScope = PackageExportScope.CATEGORIES
                 renderSelected(categories)
-                binding.tvProgress.text = "已选择 ${chosen.size} 个分类夹"
+                binding.tvProgress.text = "已选择 ${chosen.size} 个分组"
                 if (separately) {
                     binding.tvProgress.text = "请选择资源包保存目录"
                     chooseExportDirectory.launch(null)

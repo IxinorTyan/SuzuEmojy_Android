@@ -82,7 +82,7 @@ class BatchCategoryDeleteTest {
             first.performClick()
             first.performLongClick()
         }
-        click("批量删除分类夹")
+        click("批量删除分组")
         await { findText("继续")?.isEnabled == false }
     }
 

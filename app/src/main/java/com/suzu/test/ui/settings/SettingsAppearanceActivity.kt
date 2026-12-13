@@ -92,7 +92,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             keyboardPreview?.refresh()
             binding.layoutDropdownOptions.visibility = if (isChecked) View.VISIBLE else View.GONE
             TestImageIME.instance?.applyKeyboardConfigLayout()
-            TestLog.i(MODULE, "切换显示「展开分类夹」开关: $isChecked")
+            TestLog.i(MODULE, "切换显示「展开分组」开关: $isChecked")
         }
     }
 
@@ -130,7 +130,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             KeyboardConfig.setDropdownIconStyle(this, style)
             keyboardPreview?.refresh()
             TestImageIME.instance?.applyKeyboardConfigLayout()
-            TestLog.i(MODULE, "切换展开分类夹按钮图标: $style")
+            TestLog.i(MODULE, "切换展开分组按钮图标: $style")
         }
 
         if (KeyboardConfig.getDropdownPosition(this) == KeyboardConfig.DROPDOWN_POSITION_RIGHT) {
@@ -148,7 +148,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             KeyboardConfig.setDropdownPosition(this, pos)
             keyboardPreview?.refresh()
             TestImageIME.instance?.applyKeyboardConfigLayout()
-            TestLog.i(MODULE, "切换展开分类夹按钮位置: $pos")
+            TestLog.i(MODULE, "切换展开分组按钮位置: $pos")
         }
     }
 
@@ -291,7 +291,7 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             override fun onStopTrackingTouch(seekBar: SeekBar?) {
                 val tabSize = (seekBar?.progress ?: 0) + KeyboardConfig.MIN_TAB_ICON_SIZE_DP
                 KeyboardConfig.setTabIconSizeDp(this@SettingsAppearanceActivity, tabSize)
-                TestLog.i(MODULE, "已保存分类夹栏图标大小: $tabSize dp")
+                TestLog.i(MODULE, "已保存分组栏图标大小: $tabSize dp")
             }
         })
     }
