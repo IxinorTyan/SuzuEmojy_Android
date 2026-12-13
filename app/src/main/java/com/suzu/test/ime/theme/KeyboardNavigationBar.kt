@@ -37,7 +37,6 @@ internal class KeyboardNavigationBar(private val window: Window) {
     }
 
     fun bind(root: View) {
-        this.root = root
         val padding = root.paddingBottom
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             // The IME decor already fits the navigation bar on standard layouts.
@@ -48,6 +47,13 @@ internal class KeyboardNavigationBar(private val window: Window) {
             view.updatePadding(bottom = padding + bottom)
             insets
         }
+        trackWallpaperBounds(root)
+    }
+
+    // While the panel belongs to the cover, only track the wallpaper bounds.
+    // Insets belong to the panel itself, never to its temporary container.
+    fun trackWallpaperBounds(root: View) {
+        this.root = root
         root.doOnAttach {
             val observer = root.viewTreeObserver
             val onLayout = ViewTreeObserver.OnGlobalLayoutListener {

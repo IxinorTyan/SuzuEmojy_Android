@@ -134,11 +134,10 @@ class TestImageIME : InputMethodService() {
         val host = FrameLayout(this)
         val root = viewBinding.root
         val transferred = root.parent != null
-        // The host is laid out in the IME even while the panel still belongs to the cover.
-        navigationBar.bind(host)
         fun attach() {
             host.minimumHeight = 0
             host.addView(root, FrameLayout.LayoutParams(-1, -2))
+            navigationBar.bind(root)
             keyboard.onWallpaperChanged = { frame ->
                 navigationBar.apply(KeyboardTheme.current(this), frame)
             }
@@ -146,6 +145,7 @@ class TestImageIME : InputMethodService() {
         }
         if (transferred) {
             host.minimumHeight = root.height
+            navigationBar.trackWallpaperBounds(host)
             cover?.onTransfer = { if (panel === keyboard) attach() }
         } else {
             attach()

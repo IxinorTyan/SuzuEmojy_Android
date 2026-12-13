@@ -31,8 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class ImeTransitionCover(private val service: TestAccessibilityService) {
-    private val enterCurve = PathInterpolator(0.16f, 0f, 0.12f, 1f)
-    private val exitCurve = PathInterpolator(0.32f, 0f, 0.65f, 1f)
+    private val fadeCurve = PathInterpolator(0.33f, 0f, 0.67f, 1f)
     private val wm = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val expire = Runnable { hide() }
@@ -48,27 +47,22 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     // Record only our own view tree. No screen capture or third-party keyboard content.
     private inner class Surface : FrameLayout(service) {
         private val baseColor = KeyboardTheme.current(service).gridBg
-        private val backdrop = View(service)
-        private val snapshot = ImageView(service)
 
         init {
             setBackgroundColor(baseColor)
-            addView(backdrop, LayoutParams(-1, -1))
         }
 
         fun setWallpaper(frame: KeyboardWallpaper.Frame?) {
-            backdrop.background = frame?.let { WallpaperDrawable(it, baseColor) }
+            if (frame == null) setBackgroundColor(baseColor)
+            else background = WallpaperDrawable(frame, baseColor)
         }
 
-        fun enter(content: View) {
-            content.translationY = 10f * resources.displayMetrics.density
-            alpha = 1f
-            // Fade both layers over an opaque base, but keep the image anchored.
-            for (layer in listOf(backdrop, content)) {
-                layer.alpha = 0.35f
-                layer.animate().translationY(0f).alpha(1f)
-                    .setInterpolator(enterCurve).setDuration(150L).start()
-            }
+        suspend fun enter() {
+            // Keep the outgoing keyboard visible underneath the entire crossfade.
+            val opaque = CompletableDeferred<Unit>()
+            animate().alpha(1f).setInterpolator(fadeCurve).setDuration(145L)
+                .withEndAction { opaque.complete(Unit) }.start()
+            opaque.await()
         }
 
         @RequiresApi(30)
@@ -77,14 +71,8 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             val picture = Picture()
             val canvas = picture.beginRecording(view.width, view.height)
             try { view.draw(canvas) } finally { picture.endRecording() }
-            snapshot.setImageBitmap(Bitmap.createBitmap(picture))
+            val snapshot = ImageView(service).apply { setImageBitmap(Bitmap.createBitmap(picture)) }
             addView(snapshot, view.width, view.height)
-        }
-
-        fun exit() {
-            snapshot.animate().translationY(8f * resources.displayMetrics.density)
-                .setInterpolator(exitCurve).setDuration(115L).start()
-            animate().alpha(0f).setInterpolator(exitCurve).setDuration(115L)
         }
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -148,7 +136,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
                 keyboard?.awaitWallpaper()
             }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
-            view.enter(keyboard?.viewBinding?.root ?: return)
+            view.enter()
         }
         val drawn = CompletableDeferred<Unit>()
         view.doOnPreDraw {
@@ -205,7 +193,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             TestImageIME.instance?.sendFromHandoff(item, target.packageName)
         }
         if (returning) {
-            view.exit()
+            view.animate().alpha(0f).setInterpolator(fadeCurve).setDuration(140L)
         } else {
             // The same grid is already visible underneath. Don't animate it twice.
             view.animate().alpha(0f).setStartDelay(16L).setDuration(65L)
@@ -217,9 +205,6 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         val panel = keyboard ?: return
         keyboard = null
         val root = panel.viewBinding.root
-        root.animate().cancel()
-        root.translationY = 0f
-        root.alpha = 1f
         overlay?.removeView(root)
         val attach = onTransfer
         onTransfer = null
