@@ -10,14 +10,14 @@ import android.provider.Settings
 import android.view.View
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
-import android.widget.FrameLayout
+import androidx.viewpager2.widget.ViewPager2
 import com.suzu.test.BuildConfig
 import com.suzu.test.accessibility.TestAccessibilityService
 import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.RecentHistoryEntity
 import com.suzu.test.ime.config.KeyboardConfig
-import com.suzu.test.ime.ui.KeyboardPanel
+import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.diag.DebugSendTestConfig
 import com.suzu.test.ime.diag.EditorInfoDumper
 import com.suzu.test.ime.diag.ImageSendDiagnostics
@@ -28,6 +28,9 @@ import com.suzu.test.ime.theme.KeyboardNavigationBar
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.theme.KeyboardWallpaper
 import com.suzu.test.ime.theme.ThemeApplier
+import com.suzu.test.ime.ui.CategoryPagerAdapter
+import com.suzu.test.ime.ui.ImeTabDropdownController
+import com.suzu.test.ime.ui.KeyboardTabBar
 import com.suzu.test.ime.ui.KeyboardLayoutApplier
 import com.suzu.test.ime.ui.preview.ImagePreviewPopup
 import com.suzu.test.log.TestLog
@@ -53,20 +56,19 @@ class TestImageIME : InputMethodService() {
         fun isShowing(): Boolean = instance?.isImeShowing == true
     }
 
-    private var panel: KeyboardPanel? = null
-    private val binding get() = panel?.viewBinding
-    private val categoryPagerAdapter get() = panel?.pagerAdapter
-    private val tabBar get() = panel?.tabBar
-    private val imeTabDropdown get() = panel?.imeTabDropdown
-    internal val panelView: View? get() = binding?.root
+    private var binding: ViewImeKeyboardBinding? = null
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
     private var wallpaperJob: Job? = null
     private var wallpaper: KeyboardWallpaper.Frame? = null
     private lateinit var navigationBar: KeyboardNavigationBar
+    private lateinit var dataSource: KeyboardDataSource
     private lateinit var imageSender: ImageSender
     private var wechatExperiment: WeChatImageSender? = null
     private var experimentDiagnosticListener: (() -> Unit)? = null
+    private var tabBar: KeyboardTabBar? = null
+    private var imeTabDropdown: ImeTabDropdownController? = null
     private val dbExecutor = Executors.newSingleThreadExecutor()
+    private var categoryPagerAdapter: CategoryPagerAdapter? = null
     private var previewPopup: ImagePreviewPopup? = null
     private var isImeShowing: Boolean = false
     private var imeWindowVisible = false
@@ -114,6 +116,7 @@ class TestImageIME : InputMethodService() {
         navigationBar.apply(KeyboardTheme.current(this), wallpaper)
         instance = this
         TestLog.init(applicationContext)
+        dataSource = KeyboardDataSource(this)
         imageSender = ImageSender(this)
         wechatExperiment = WeChatImageSender(this, imageSender, ::updateUsageStatsInBackground)
         TestLog.i(MODULE, "onCreate: SuzuEmojy 启动 (AppId: ${BuildConfig.APPLICATION_ID}, authority: ${BuildConfig.FILE_PROVIDER_AUTHORITY}, androidx.core: $ANDROIDX_CORE_VERSION)")
@@ -129,25 +132,11 @@ class TestImageIME : InputMethodService() {
 
     override fun onCreateInputView(): View {
         TestLog.i(MODULE, "onCreateInputView: 创建 SuzuEmojy 键盘界面")
-        panel?.destroy()
-        val cover = TestAccessibilityService.instance?.transitionCover
-        val keyboard = cover?.claimPanel(currentInputEditorInfo?.packageName) ?: KeyboardPanel(this)
-        panel = keyboard
-        val viewBinding = keyboard.viewBinding
-        val host = FrameLayout(this)
-        val root = viewBinding.root
-        val transferred = root.parent != null
-        fun attach() {
-            host.minimumHeight = 0
-            host.addView(root, FrameLayout.LayoutParams(-1, -2))
-            navigationBar.bind(root)
-        }
-        if (transferred) {
-            host.minimumHeight = root.height
-            cover?.onTransfer = { if (panel === keyboard) attach() }
-        } else {
-            attach()
-        }
+        tabBar?.destroy()
+        tabBar = null
+        val viewBinding = ViewImeKeyboardBinding.inflate(layoutInflater)
+        binding = viewBinding
+        navigationBar.bind(viewBinding.root)
         wallpaperJob?.cancel()
         wallpaperJob = serviceScope.launch {
             KeyboardWallpaper.frames(this@TestImageIME).collect { frame ->
@@ -165,18 +154,103 @@ class TestImageIME : InputMethodService() {
         previewPopup?.dismiss()
         previewPopup = ImagePreviewPopup(this)
 
-        keyboard.onPreview = { item, anchor -> previewPopup?.show(anchor, item) }
-        keyboard.onScroll = { previewPopup?.dismiss() }
-        keyboard.onExit = { exitAndRestoreIme() }
-        keyboard.onTap = { item ->
-            if (root.parent === host) onDirectSendClick(item)
-            else cover?.select(item)
-        }
-        return host
-    }
+        val pagerAdapter = CategoryPagerAdapter(
+            context = this,
+            scope = serviceScope,
+            dataSource = dataSource,
+            onItemClick = { item -> onDirectSendClick(item) },
+            onItemLongClick = { item, anchor ->
+                previewPopup?.show(anchor, item)
+            },
+            onGridScrolled = {
+                previewPopup?.dismiss()
+            }
+        )
+        pagerAdapter.setWallpaperVisible(wallpaper != null)
+        categoryPagerAdapter = pagerAdapter
 
-    internal fun sendFromHandoff(item: ImageItem, pkg: String) {
-        if (isShowingFor(pkg) && canRequestShowFor(pkg)) onDirectSendClick(item)
+        viewBinding.vpCategoryPager.adapter = pagerAdapter
+        // 关键：预加载前后各 1 页，拖动时 0ms 顺畅露边，绝不白屏
+        viewBinding.vpCategoryPager.offscreenPageLimit = 1
+        var updatingTabs = false
+        viewBinding.vpCategoryPager.registerOnPageChangeCallback(object : ViewPager2.OnPageChangeCallback() {
+            override fun onPageScrollStateChanged(state: Int) {
+                if (state == ViewPager2.SCROLL_STATE_DRAGGING) {
+                    previewPopup?.dismiss()
+                }
+            }
+
+            override fun onPageSelected(position: Int) {
+                if (updatingTabs || tabBar?.hasLoadedCategories() != true ||
+                    binding !== viewBinding || position != viewBinding.vpCategoryPager.currentItem) return
+                val tabKey = pagerAdapter.getTabKey(position) ?: return
+                if (tabBar?.currentTab != tabKey) {
+                    tabBar?.selectTab(tabKey, notify = false)
+                    imeTabDropdown?.setSelectedTab(tabKey)
+                }
+            }
+        })
+
+        applyKeyboardConfigLayout()
+        applyTheme()
+
+        viewBinding.btnExit.setOnClickListener { exitAndRestoreIme() }
+
+        imeTabDropdown?.destroy()
+        imeTabDropdown = null
+        tabBar?.destroy()
+
+        val tb = KeyboardTabBar(
+            context = this,
+            container = viewBinding.llTabBarContainer,
+            scope = serviceScope,
+            onTabSelected = { tabKey ->
+                imeTabDropdown?.setSelectedTab(tabKey)
+                val pos = pagerAdapter.getPositionForTab(tabKey)
+                if (pos >= 0 && viewBinding.vpCategoryPager.currentItem != pos) {
+                    // 点击 Tab 时平滑横向滚动至对应分类
+                    viewBinding.vpCategoryPager.setCurrentItem(pos, true)
+                }
+            }
+        )
+        tb.onTabsStructureChanged = { tabs, selectedTab ->
+            updatingTabs = true
+            try {
+                pagerAdapter.setTabs(tabs)
+                val pos = pagerAdapter.getPositionForTab(selectedTab)
+                if (pos >= 0 && viewBinding.vpCategoryPager.currentItem != pos) {
+                    viewBinding.vpCategoryPager.setCurrentItem(pos, false)
+                }
+                imeTabDropdown?.setSelectedTab(selectedTab)
+            } finally {
+                updatingTabs = false
+            }
+        }
+        tabBar = tb
+
+        val dropdown = ImeTabDropdownController(
+            context = this,
+            button = viewBinding.btnTabDropdown,
+            panel = viewBinding.svImeTabDropdown,
+            grid = viewBinding.glImeTabDropdown,
+            scope = serviceScope,
+            tabSizeDpProvider = { tb.getTabSizeDp() },
+            onTabSelected = { tabKey -> tb.selectTab(tabKey) }
+        )
+        imeTabDropdown = dropdown
+        dropdown.refreshTheme()
+
+        val initialEffectiveTab = tb.getEffectiveTab()
+        dropdown.setSelectedTab(initialEffectiveTab)
+        tb.start()
+        dropdown.start()
+
+        val initialPos = pagerAdapter.getPositionForTab(initialEffectiveTab)
+        if (initialPos >= 0) {
+            viewBinding.vpCategoryPager.setCurrentItem(initialPos, false)
+        }
+
+        return viewBinding.root
     }
 
     private fun onDirectSendClick(item: ImageItem) {
@@ -596,10 +670,15 @@ class TestImageIME : InputMethodService() {
         previewPopup = null
         super.onDestroy()
         TestLog.i(MODULE, "onDestroy: SuzuEmojy 销毁")
-        panel?.destroy()
-        panel = null
+        imeTabDropdown?.destroy()
+        imeTabDropdown = null
+        tabBar?.destroy()
+        tabBar = null
+        categoryPagerAdapter?.clear()
+        categoryPagerAdapter = null
         serviceScope.cancel()
         imageSender.destroy()
         dbExecutor.shutdown()
+        binding = null
     }
 }

@@ -18,8 +18,6 @@ import com.suzu.test.floating.FloatingBallConfig
 import com.suzu.test.floating.FloatingBallController
 import com.suzu.test.floating.BallAppWhitelist
 import com.suzu.test.ime.TestImageIME
-import com.suzu.test.ime.ImageItem
-import kotlinx.coroutines.Job
 import com.suzu.test.ime.ImeEditorRecovery
 import com.suzu.test.ime.ImeHandoffCoordinator
 import com.suzu.test.ime.ImeHost
@@ -64,14 +62,11 @@ class TestAccessibilityService : AccessibilityService() {
         private set
 
     private val imeWindows = ImeWindowTracker()
-    internal val transitionCover by lazy { ImeTransitionCover(this) }
-    private var panelJob: Job? = null
 
     @Volatile
     private var cachedDefaultImePackage: String? = null
 
     private fun onImeLifecycleChanged(visible: Boolean) {
-        if (visible && transitionCover.browsing != null) dismissBrowser(false)
         if (!visible) onImeInputConnectionChanged()
         windowEpoch++
         imeWindows.onOwnImeLifecycle(visible, SystemClock.uptimeMillis())
@@ -257,11 +252,6 @@ class TestAccessibilityService : AccessibilityService() {
             it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && isImeWindowValid(it.bounds, screenHeight)
         }.minOfOrNull { it.bounds.top }
         imeWindows.onAccessibilitySnapshot(available = true, imeTopPx = imeTop, now = SystemClock.uptimeMillis())
-        transitionCover.browsing?.let { host ->
-            if (imeTop == null || snapshot.none {
-                    it.id == host.windowId && it.focused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION
-                }) dismissBrowser(false)
-        }
         if (foregroundAppPackage == null) {
             val pkg = snapshot.firstOrNull { it.focused || it.active }?.pkg
             if (!pkg.isNullOrEmpty() && pkg != "com.android.systemui") {
@@ -578,7 +568,6 @@ class TestAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        dismissBrowser(false)
         TestLog.i(MODULE, "onConfigurationChanged: 屏幕配置/方向改变，重新校准悬浮球位置")
         ballController?.onScreenConfigurationChanged()
     }
@@ -665,12 +654,6 @@ class TestAccessibilityService : AccessibilityService() {
                 override fun selectOwnIme() = switchToTestIme()
                 override fun selectPreviousIme(id: String) = this@TestAccessibilityService.selectPreviousIme(id)
                 override fun restoreSelection() { restorePreviousIme() }
-                override suspend fun showCover(host: ImeHost, entering: Boolean) {
-                    val state = imeWindows.windowState.value
-                    if (state.visible && state.topPx != null) transitionCover.show(state.topPx, host, entering)
-                }
-                override fun revealKeyboard(recovered: Boolean) = transitionCover.reveal(recovered)
-                override fun hideCover() = transitionCover.hide()
                 override fun focusedHost(known: ImeHost?) = captureInputTarget(known)
                 override fun captureEditor(host: ImeHost) = captureEditorIdentity(host)
                 override fun visibleImeWindow(packageName: String, knownId: Int?) =
@@ -712,7 +695,6 @@ class TestAccessibilityService : AccessibilityService() {
     fun onImeInputConnectionChanged() = imeHandoff.onInputChanged()
 
     fun cancelImeSwitch(reason: String) {
-        dismissBrowser(false)
         imeHandoff.cancel()
         TestLog.i(MODULE, "结束 IME 显示请求: $reason")
     }
@@ -720,45 +702,7 @@ class TestAccessibilityService : AccessibilityService() {
     /** Search passes the chat window captured before the overlay took focus. */
     internal fun switchToTestImeAndEnsureShown(target: ImeHost?): Boolean = imeHandoff.openFromSearch(target)
 
-    internal fun raisePanelGestures() { ballController?.raisePanelGestures() }
-
-    internal fun dismissBrowser(animate: Boolean = true) {
-        panelJob?.cancel()
-        panelJob = null
-        transitionCover.closeBrowser(animate)
-    }
-
-    fun switchToTestImeFromCurrentEditor(): Boolean {
-        if (panelJob?.isActive == true || transitionCover.browsing != null) {
-            dismissBrowser()
-            return true
-        }
-        val top = imeWindows.windowState.value.topPx
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || top == null ||
-            top < getScreenHeight() / 2) return imeHandoff.openFromEditor()
-
-        imeHandoff.cancel()
-        panelJob = windowScope.launch {
-            val target = withContext(Dispatchers.IO) { captureInputTarget() } ?: return@launch
-            val currentTop = imeWindows.windowState.value.topPx ?: return@launch
-            transitionCover.show(currentTop, target, entering = true, browse = true)
-        }
-        return true
-    }
-
-    internal fun selectFromBrowser(target: ImeHost, item: ImageItem) {
-        if (panelJob?.isActive == true) return
-        panelJob = windowScope.launch {
-            val (focused, editor) = withContext(Dispatchers.IO) {
-                captureInputTarget(target) to currentEditor(target)
-            }
-            if (focused != target || !imeWindows.windowState.value.visible) {
-                transitionCover.closeBrowser(false)
-                return@launch
-            }
-            if (transitionCover.beginDelivery(target, editor, item)) imeHandoff.openFromEditor(target)
-        }
-    }
+    fun switchToTestImeFromCurrentEditor(): Boolean = imeHandoff.openFromEditor()
 
     fun restorePreviousImeAndEnsureShown(): Boolean {
         val previous = savedPreviousIme() ?: return false
@@ -780,13 +724,6 @@ class TestAccessibilityService : AccessibilityService() {
         return null
     }
 
-    internal fun currentEditor(host: ImeHost): AccessibilityNodeInfo? {
-        val window = windows.firstOrNull { it.isFocused && it.id == host.windowId } ?: return null
-        return window.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf {
-            it.isEditable && !it.isPassword && it.packageName == host.packageName
-        }
-    }
-
     private fun captureEditorIdentity(target: ImeHost): ImeEditorRecovery.Identity? {
         val window = windows.firstOrNull { it.isFocused && it.id == target.windowId } ?: return null
         val root = window.root ?: return null
@@ -795,14 +732,10 @@ class TestAccessibilityService : AccessibilityService() {
             if (root.packageName?.toString() != target.packageName) return null
             editor = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             val viewId = editor?.viewIdResourceName
-            val saved = if (editor?.isEditable == true && !editor.isPassword) {
-                ImeEditorRecovery.Identity(viewId, editor.className?.toString()).also {
-                    if (viewId == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                        it.original = AccessibilityNodeInfo(editor)
-                    }
-                }
+            val saved = if (editor?.isEditable == true && !viewId.isNullOrEmpty()) {
+                ImeEditorRecovery.Identity(viewId, editor?.className?.toString())
             } else null
-            TestLog.i(MODULE, "切换前记录输入框: target=$target editor=$saved")
+            TestLog.i(MODULE, "切回前记录输入框: target=$target editor=$saved")
             return saved
         } finally {
             if (editor !== root) editor?.recycle()
@@ -826,26 +759,16 @@ class TestAccessibilityService : AccessibilityService() {
         try {
             if (root.packageName?.toString() != target.packageName) return false
             focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            val editor = if (savedEditor?.viewId != null) {
+            val editor = if (savedEditor != null) {
                 candidates = root.findAccessibilityNodeInfosByViewId(savedEditor.viewId)
                 val index = ImeEditorRecovery.choose(savedEditor, focused?.let(::editorCandidate),
                     candidates.map(::editorCandidate))
                 index?.let { candidates[it] }
-            } else if (savedEditor != null) {
-                savedEditor.original?.takeIf { node ->
-                    (focused?.isEditable != true || focused == node) &&
-                        node.refresh() && node.windowId == target.windowId &&
-                        node.className?.toString() == savedEditor.className && !node.isPassword
-                }
             } else focused
             val ready = editor?.isEditable == true && editor?.isVisibleToUser == true && editor?.isEnabled == true
             // Window and node lookup can block; check that the request still owns the
             // selected keyboard immediately before acting.
             if (ready && windows.any { it.isFocused && it.id == target.windowId } && stillAllowed()) {
-                if (editor != null && !editor.isFocused && savedEditor?.original != null) {
-                    editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
-                    if (!stillAllowed()) return false
-                }
                 val clicked = editor?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 TestLog.i(MODULE, "IME 交接补充点击: target=$target accepted=$clicked savedEditor=$savedEditor focused=${editor?.isFocused}")
                 return clicked == true
