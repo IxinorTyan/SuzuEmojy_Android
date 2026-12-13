@@ -14,6 +14,7 @@ import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
 import androidx.annotation.RequiresApi
 import androidx.core.view.doOnPreDraw
@@ -28,6 +29,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class ImeTransitionCover(private val service: TestAccessibilityService) {
+    private val enterCurve = PathInterpolator(0.16f, 0f, 0.12f, 1f)
+    private val exitCurve = PathInterpolator(0.32f, 0f, 0.65f, 1f)
     private val wm = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val expire = Runnable { hide() }
@@ -116,7 +119,13 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (entering) {
             withTimeoutOrNull(320L) { firstPage.await() }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
+            // Keep the backing opaque when Android drops the outgoing IME surface.
+            val content = view.getChildAt(0)
+            content.translationY = 10f * view.resources.displayMetrics.density
+            content.alpha = 0.35f
             view.alpha = 1f
+            content.animate().translationY(0f).alpha(1f)
+                .setInterpolator(enterCurve).setDuration(150L).start()
         }
         val drawn = CompletableDeferred<Unit>()
         view.doOnPreDraw {
@@ -140,18 +149,25 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
 
     fun reveal(recovered: Boolean) {
         val view = overlay ?: return
+        // The IME can report visibility before the host finishes its inset animation.
+        val settleMs = when {
+            !recovered -> 0L
+            keyboard != null -> 205L
+            else -> 135L
+        }
         view.postDelayed({
             if (overlay === view) {
                 ready = true
                 if (!touching) transfer()
             }
-        }, if (recovered) 135L else 0L)
+        }, settleMs)
     }
 
     private fun transfer() {
         val view = overlay ?: return
         if (!ready) return
         ready = false
+        val returning = host == null
         val params = view.layoutParams as LayoutParams
         if (keyboard != null) {
             params.flags = params.flags or LayoutParams.FLAG_NOT_TOUCHABLE
@@ -165,14 +181,25 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (item != null && target != null && original != null && original == service.currentEditor(target)) {
             TestImageIME.instance?.sendFromHandoff(item, target.packageName)
         }
-        view.animate().alpha(0f).setStartDelay(16L).setDuration(65L)
-            .withEndAction { if (overlay === view) hide() }.start()
+        val fade = view.animate().alpha(0f)
+        if (returning) {
+            fade.translationY(8f * view.resources.displayMetrics.density)
+                .setInterpolator(exitCurve).setDuration(115L)
+        } else {
+            // The same grid is already visible underneath. Don't animate it twice.
+            fade.setStartDelay(16L).setDuration(65L)
+        }
+        fade.withEndAction { if (overlay === view) hide() }.start()
     }
 
     private fun attachToIme() {
         val panel = keyboard ?: return
         keyboard = null
-        overlay?.removeView(panel.viewBinding.root)
+        val root = panel.viewBinding.root
+        root.animate().cancel()
+        root.translationY = 0f
+        root.alpha = 1f
+        overlay?.removeView(root)
         val attach = onTransfer
         onTransfer = null
         if (attach == null) panel.destroy() else attach()
