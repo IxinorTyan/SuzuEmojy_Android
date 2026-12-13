@@ -31,7 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class ImeTransitionCover(private val service: TestAccessibilityService) {
-    private val enterCurve = PathInterpolator(0.26f, 0f, 0.35f, 1f)
+    private val enterCurve = PathInterpolator(0.18f, 0f, 0.76f, 1f)
     private val fadeCurve = PathInterpolator(0.33f, 0f, 0.67f, 1f)
     private val wm = service.getSystemService(WindowManager::class.java)
     private var overlay: Surface? = null
@@ -57,13 +57,13 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         }
 
         suspend fun enter() {
-            // At opacity p the old keys contribute 1-p, but Suzu's details only
-            // contribute p*p. The theme tint peaks at 25%, never a solid frame.
+            // Let the wallpaper show from the first frames. A half-strength tint
+            // softens the overlap without squaring the panel's fade-in.
             val tint = ColorDrawable(baseColor)
             foreground = tint
             val opaque = CompletableDeferred<Unit>()
-            animate().alpha(1f).setInterpolator(enterCurve).setDuration(145L)
-                .setUpdateListener { tint.alpha = ((1f - it.animatedFraction) * 255).toInt() }
+            animate().alpha(1f).setInterpolator(enterCurve).setDuration(260L)
+                .setUpdateListener { tint.alpha = ((1f - it.animatedFraction) * 128).toInt() }
                 .withEndAction { opaque.complete(Unit) }.start()
             opaque.await()
             animate().setUpdateListener(null)
