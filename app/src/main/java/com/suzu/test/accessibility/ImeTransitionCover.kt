@@ -3,6 +3,7 @@ package com.suzu.test.accessibility
 import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.Picture
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.Gravity
 import android.view.MotionEvent
@@ -30,6 +31,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 internal class ImeTransitionCover(private val service: TestAccessibilityService) {
+    private val enterCurve = PathInterpolator(0.26f, 0f, 0.35f, 1f)
     private val fadeCurve = PathInterpolator(0.33f, 0f, 0.67f, 1f)
     private val wm = service.getSystemService(WindowManager::class.java)
     private var overlay: Surface? = null
@@ -55,11 +57,17 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         }
 
         suspend fun enter() {
-            // Keep the outgoing keyboard visible underneath the entire crossfade.
+            // At opacity p the old keys contribute 1-p, but Suzu's details only
+            // contribute p*p. The theme tint peaks at 25%, never a solid frame.
+            val tint = ColorDrawable(baseColor)
+            foreground = tint
             val opaque = CompletableDeferred<Unit>()
-            animate().alpha(1f).setInterpolator(fadeCurve).setDuration(145L)
+            animate().alpha(1f).setInterpolator(enterCurve).setDuration(145L)
+                .setUpdateListener { tint.alpha = ((1f - it.animatedFraction) * 255).toInt() }
                 .withEndAction { opaque.complete(Unit) }.start()
             opaque.await()
+            animate().setUpdateListener(null)
+            foreground = null
         }
 
         @RequiresApi(30)
@@ -124,7 +132,8 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         val firstPage = CompletableDeferred<Unit>()
         val checkPage = ViewTreeObserver.OnPreDrawListener {
             val panel = keyboard
-            if (panel != null && panel.pagerAdapter.hasVisibleContent(panel.viewBinding.vpCategoryPager.currentItem)) {
+            if (panel != null && panel.wallpaperReady &&
+                panel.pagerAdapter.hasVisibleContent(panel.viewBinding.vpCategoryPager.currentItem)) {
                 firstPage.complete(Unit)
             }
             true
@@ -136,10 +145,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         wm.addView(view, params)
         overlay = view
         if (entering) {
-            withTimeoutOrNull(320L) {
-                firstPage.await()
-                keyboard?.awaitWallpaper()
-            }
+            withTimeoutOrNull(320L) { firstPage.await() }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
             view.enter()
         }

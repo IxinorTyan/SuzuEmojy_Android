@@ -10,7 +10,6 @@ import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.theme.KeyboardWallpaper
 import com.suzu.test.ime.theme.ThemeApplier
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -26,7 +25,8 @@ internal class KeyboardPanel(context: Context) {
     var imeTabDropdown: ImeTabDropdownController? = null
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-    private val firstWallpaper = CompletableDeferred<Unit>()
+    var wallpaperReady = false
+        private set
     var wallpaper: KeyboardWallpaper.Frame? = null
         private set
     var onWallpaperChanged: (KeyboardWallpaper.Frame?) -> Unit = {}
@@ -78,7 +78,8 @@ internal class KeyboardPanel(context: Context) {
                 ThemeApplier.applyWallpaper(viewBinding, KeyboardTheme.current(context), frame)
                 pagerAdapter.setWallpaperVisible(frame != null)
                 onWallpaperChanged(frame)
-                firstWallpaper.complete(Unit)
+                wallpaperReady = true
+                viewBinding.root.invalidate()
             }
         }
         viewBinding.btnExit.setOnClickListener { onExit() }
@@ -133,8 +134,6 @@ internal class KeyboardPanel(context: Context) {
             viewBinding.vpCategoryPager.setCurrentItem(initialPos, false)
         }
     }
-
-    suspend fun awaitWallpaper() = firstWallpaper.await()
 
     fun destroy() {
         imeTabDropdown?.destroy()

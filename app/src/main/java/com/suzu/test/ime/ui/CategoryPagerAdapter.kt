@@ -73,7 +73,7 @@ class CategoryPagerAdapter(
             val holder = grid.getChildViewHolder(child) as ImageAdapter.ImageViewHolder
             if (holder.binding.ivThumbnail.drawable is android.graphics.drawable.BitmapDrawable) loaded++
         }
-        return visible > 0 && loaded * 5 >= visible * 4
+        return visible > 0 && loaded == visible
     }
 
     fun updateSpanCount(newSpanCount: Int) {
