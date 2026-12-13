@@ -48,6 +48,7 @@ class ImeTabDropdownController(
         private const val ALL = "ALL"
         private const val MIN_COLUMN_COUNT = 3
         private const val TAB_ICON_SCALE = 0.72f
+        private val PULL_CURVE = PathInterpolator(0.34f, 0.08f, 0.42f, 1f)
     }
 
     private val resourcesDir = File(context.filesDir, "resources")
@@ -107,8 +108,9 @@ class ImeTabDropdownController(
             return
         }
         val animator = ValueAnimator.ofFloat(progress, target).apply {
-            duration = ((if (expanded) 270 else 220) * abs(target - progress)).toLong().coerceAtLeast(80L)
-            interpolator = PathInterpolator(0.22f, 0.65f, 0.24f, 1f)
+            // Give the first few IME layouts time to draw before the fastest part of the pull.
+            duration = ((if (expanded) 340 else 300) * abs(target - progress)).toLong().coerceAtLeast(90L)
+            interpolator = PULL_CURVE
             addUpdateListener { applyProgress(it.animatedValue as Float) }
             doOnEnd { if (animation === it) finishAnimation() }
         }
