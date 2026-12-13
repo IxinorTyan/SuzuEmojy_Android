@@ -659,8 +659,11 @@ class TestAccessibilityService : AccessibilityService() {
                     val state = imeWindows.windowState.value
                     if (state.visible && state.topPx != null) transitionCover.show(state.topPx, host, entering)
                 }
-                override fun revealKeyboard(recovered: Boolean) = transitionCover.reveal(recovered)
-                override fun hideCover() = transitionCover.hide()
+                override fun revealKeyboard() = transitionCover.reveal()
+                override fun hideCover() {
+                    transitionCover.hide()
+                    ballController?.syncEdgeGestures()
+                }
                 override fun focusedHost(known: ImeHost?) = captureInputTarget(known)
                 override fun captureEditor(host: ImeHost) = captureEditorIdentity(host)
                 override fun visibleImeWindow(packageName: String, knownId: Int?) =

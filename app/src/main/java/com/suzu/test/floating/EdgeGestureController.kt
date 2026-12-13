@@ -8,6 +8,7 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
@@ -138,7 +139,7 @@ class EdgeGestureController(
     fun onForegroundAppChanged(packageName: String?) = Unit
 
     fun onImeWindowChanged(visible: Boolean, topPx: Int?) {
-        val nextTop = topPx?.takeIf { visible && it > 0 }
+        val nextTop = if (visible) topPx?.takeIf { it > 0 } ?: imeTopPx else null
         if (imeVisible == visible && imeTopPx == nextTop) return
         imeVisible = visible
         imeTopPx = nextTop
@@ -277,6 +278,7 @@ class EdgeGestureController(
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setFitInsetsTypes(0)
             x = getRegionX(region, widthPx)
             y = bounds.y
             title = "${EDGE_VIEW_TAG}_${region.name.lowercase()}"
@@ -285,6 +287,7 @@ class EdgeGestureController(
 
     private fun baseFlags(): Int =
         WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL
 
     private fun getScreenWidth(): Int =
@@ -419,6 +422,19 @@ class EdgeGestureController(
             touchEnabled = enabled
             touchRecognizer = if (enabled) TouchRecognizer(region) else null
             setOnTouchListener(touchRecognizer)
+            updateGestureExclusion()
+        }
+
+        override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+            super.onSizeChanged(w, h, oldw, oldh)
+            updateGestureExclusion()
+        }
+
+        private fun updateGestureExclusion() {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                systemGestureExclusionRects = if (touchEnabled) listOf(Rect(0, 0, width, height))
+                    else emptyList()
+            }
         }
 
         fun setDisplayState() {

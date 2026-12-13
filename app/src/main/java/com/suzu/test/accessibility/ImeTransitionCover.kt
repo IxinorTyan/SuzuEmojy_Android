@@ -4,12 +4,11 @@ import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.Picture
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewTreeObserver
+import android.view.WindowInsets
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityNodeInfo
@@ -33,8 +32,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 internal class ImeTransitionCover(private val service: TestAccessibilityService) {
     private val fadeCurve = PathInterpolator(0.33f, 0f, 0.67f, 1f)
     private val wm = service.getSystemService(WindowManager::class.java)
-    private val handler = Handler(Looper.getMainLooper())
-    private val expire = Runnable { hide() }
     private var overlay: Surface? = null
     private var keyboard: KeyboardPanel? = null
     private var host: ImeHost? = null
@@ -86,7 +83,8 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
 
     suspend fun show(top: Int, target: ImeHost, entering: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
-        val bounds = wm.currentWindowMetrics.bounds
+        val metrics = wm.currentWindowMetrics
+        val bounds = metrics.bounds
         val height = bounds.bottom - top
         if (height <= 0 || height > bounds.height() / 2) return
         val params = LayoutParams(
@@ -110,7 +108,14 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             panel.onWallpaperChanged = view::setWallpaper
             panel.onTap = ::select
             panel.onExit = { service.cancelImeSwitch("面板退出") }
-            view.addView(panel.viewBinding.root, FrameLayout.LayoutParams(-1, -2))
+            // Size the crop for Suzu, not for the keyboard being replaced.
+            val binding = panel.viewBinding
+            val bottom = metrics.windowInsets.getInsets(
+                WindowInsets.Type.navigationBars() or WindowInsets.Type.mandatorySystemGestures()
+            ).bottom
+            params.height = binding.llTabHeaderBar.layoutParams.height +
+                binding.flGridContainer.layoutParams.height + bottom
+            view.addView(binding.root, FrameLayout.LayoutParams(-1, -2))
         } else {
             val ime = TestImageIME.instance ?: return
             view.setWallpaper(ime.wallpaper)
@@ -139,16 +144,19 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             view.enter()
         }
         val drawn = CompletableDeferred<Unit>()
-        view.doOnPreDraw {
-            if (view.isHardwareAccelerated) {
-                view.viewTreeObserver.registerFrameCommitCallback { drawn.complete(Unit) }
+        view.afterFrame { drawn.complete(Unit) }
+        withTimeoutOrNull(64L) { drawn.await() }
+    }
+
+    private fun View.afterFrame(action: () -> Unit) {
+        doOnPreDraw {
+            if (Build.VERSION.SDK_INT >= 29 && isHardwareAccelerated) {
+                viewTreeObserver.registerFrameCommitCallback { action() }
             } else {
-                view.postOnAnimation { drawn.complete(Unit) }
+                postOnAnimation { action() }
             }
         }
-        view.invalidate()
-        handler.postDelayed(expire, 950L)
-        withTimeoutOrNull(64L) { drawn.await() }
+        invalidate()
     }
 
     fun claimPanel(pkg: String?): KeyboardPanel? =
@@ -158,20 +166,10 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (original != null && pending == null) pending = item
     }
 
-    fun reveal(recovered: Boolean) {
-        val view = overlay ?: return
-        // The IME can report visibility before the host finishes its inset animation.
-        val settleMs = when {
-            !recovered -> 0L
-            keyboard != null -> 205L
-            else -> 135L
-        }
-        view.postDelayed({
-            if (overlay === view) {
-                ready = true
-                if (!touching) transfer()
-            }
-        }, settleMs)
+    fun reveal() {
+        if (overlay == null) return
+        ready = true
+        if (!touching) transfer()
     }
 
     private fun transfer() {
@@ -194,11 +192,14 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         }
         if (returning) {
             view.animate().alpha(0f).setInterpolator(fadeCurve).setDuration(140L)
+                .withEndAction { if (overlay === view) hide() }.start()
         } else {
-            // The same grid is already visible underneath. Don't animate it twice.
-            view.animate().alpha(0f).setStartDelay(16L).setDuration(65L)
+            // The system may still be translating the new IME surface after its
+            // first commit. Keep only the non-touchable snapshot until it settles.
+            TestImageIME.instance?.panelView?.afterFrame {
+                view.postDelayed({ if (overlay === view) hide() }, 170L)
+            }
         }
-        view.animate().withEndAction { if (overlay === view) hide() }.start()
     }
 
     private fun attachToIme() {
@@ -212,7 +213,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     }
 
     fun hide() {
-        handler.removeCallbacks(expire)
+        // The coordinator owns cancellation and the handoff deadline.
         ready = false
         touching = false
         pending = null

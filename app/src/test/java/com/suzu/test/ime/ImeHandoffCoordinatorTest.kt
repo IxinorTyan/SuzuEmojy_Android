@@ -72,6 +72,23 @@ class ImeHandoffCoordinatorTest {
         assertEquals(0, platform.searchClears)
     }
 
+    @Test fun returningWaitsForContinuousVisibilityAcrossABriefHide() = runTest {
+        val platform = FakePlatform().apply { selected = appIme; textWindow = 99 }
+        val handoff = coordinator(platform)
+        handoff.restoreAndShow(textIme)
+        advanceTimeBy(75)
+        assertTrue(platform.covered)
+        platform.textWindow = null
+        advanceTimeBy(50)
+        platform.textWindow = 100
+        advanceTimeBy(100)
+        assertTrue(platform.covered)
+        advanceTimeBy(50)
+        assertFalse(platform.covered)
+        assertTrue(handoff.isPending())
+        advanceUntilIdle()
+    }
+
     @Test fun directSwitchRecoversOriginalEditorAndRevealsBeforeStabilityCheck() = runTest {
         val platform = FakePlatform()
         val handoff = coordinator(platform)
@@ -80,6 +97,8 @@ class ImeHandoffCoordinatorTest {
         assertEquals(listOf(savedEditor), platform.clickedEditors)
         platform.ownVisible = true
         runCurrent()
+        assertTrue(platform.covered)
+        advanceTimeBy(101)
         assertFalse(platform.covered)
         assertTrue(handoff.isPending())
         advanceUntilIdle()
@@ -179,7 +198,7 @@ class ImeHandoffCoordinatorTest {
         var covered = false
         var onCover: () -> Unit = {}
         override suspend fun showCover(host: ImeHost, entering: Boolean) { covered = true; onCover() }
-        override fun revealKeyboard(recovered: Boolean) { covered = false }
+        override fun revealKeyboard() { covered = false }
         override fun hideCover() { covered = false }
         override val ownPackage = "example.suzu"
         var selected: String? = textIme

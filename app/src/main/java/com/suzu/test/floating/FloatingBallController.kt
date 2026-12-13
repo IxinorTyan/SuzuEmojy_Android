@@ -162,7 +162,10 @@ class FloatingBallController internal constructor(
                 if (state.ownShowSignalSince(previous) && TestImageIME.isShowing()) {
                     searchBarController?.onSelfImeShown()
                 }
-                edgeGestureController?.onImeWindowChanged(state.visible, state.topPx)
+                // Keep the configured edge targets through the gap between IME windows.
+                if (TestAccessibilityService.instance?.isImeSwitchPending() != true) {
+                    syncEdgeGestures()
+                }
                 val visibilityChanged = state.visibilitySignalSince(previous)
                 if (visibilityChanged) {
                     searchBarController?.onImeVisibilityChanged(state.visible)
@@ -176,6 +179,11 @@ class FloatingBallController internal constructor(
                 previous = state
             }
         }
+    }
+
+    internal fun syncEdgeGestures() {
+        val state = imeWindows.value
+        edgeGestureController?.onImeWindowChanged(state.visible, state.topPx)
     }
 
     fun detach() {
