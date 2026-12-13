@@ -4,7 +4,9 @@ import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.view.LayoutInflater
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.animation.PathInterpolator
 import android.widget.GridLayout
 import android.widget.ImageButton
@@ -54,6 +56,8 @@ class ImeTabDropdownController(
     private var selectedTab = ALL
     private var expanded = false
     private var progress = 0f
+    private val drawer = panel.parent as View
+    private var travel = 0
     private var animation: ValueAnimator? = null
     private var renderedWithSearch = false
     private var needsRender = true
@@ -63,7 +67,7 @@ class ImeTabDropdownController(
     init {
         panel.visibility = View.GONE
         button.setOnClickListener { setExpanded(!expanded) }
-        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyProgress(progress) }
+        button.setOnTouchListener(PullGesture())
         grid.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft && panel.visibility == View.VISIBLE) {
                 applyColumnCountAndHeight()
@@ -90,7 +94,6 @@ class ImeTabDropdownController(
     }
 
     fun setExpanded(expanded: Boolean) {
-        if (this.expanded == expanded) return
         this.expanded = expanded
         button.contentDescription = if (expanded) "收起分组" else "展开分组"
         cancelAnimation()
@@ -104,9 +107,8 @@ class ImeTabDropdownController(
             return
         }
         val animator = ValueAnimator.ofFloat(progress, target).apply {
-            duration = ((if (expanded) 220 else 170) * abs(target - progress)).toLong().coerceAtLeast(60L)
-            interpolator = if (expanded) PathInterpolator(0.2f, 0f, 0.2f, 1f)
-                else PathInterpolator(0.4f, 0f, 0.6f, 1f)
+            duration = ((if (expanded) 270 else 220) * abs(target - progress)).toLong().coerceAtLeast(80L)
+            interpolator = PathInterpolator(0.22f, 0.65f, 0.24f, 1f)
             addUpdateListener { applyProgress(it.animatedValue as Float) }
             doOnEnd { if (animation === it) finishAnimation() }
         }
@@ -116,8 +118,54 @@ class ImeTabDropdownController(
 
     private fun applyProgress(value: Float) {
         progress = value
-        panel.translationY = (value - 1f) * panel.height
-        panel.alpha = value
+        // The IME is bottom anchored. Clip the full-size panel at the grid edge
+        // so the header and rows rise together without reflowing the icons.
+        val height = (travel * value).toInt()
+        if (drawer.layoutParams.height != height) {
+            drawer.layoutParams = drawer.layoutParams.apply { this.height = height }
+        }
+    }
+
+    private inner class PullGesture : View.OnTouchListener {
+        private val slop = ViewConfiguration.get(context).scaledTouchSlop
+        private var downY = 0f
+        private var start = 0f
+        private var dragging = false
+
+        override fun onTouch(view: View, event: MotionEvent): Boolean {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    downY = event.rawY
+                    dragging = false
+                    view.parent.requestDisallowInterceptTouchEvent(true)
+                    view.isPressed = true
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    val distance = downY - event.rawY
+                    if (!dragging && abs(distance) > slop) {
+                        dragging = true
+                        cancelAnimation()
+                        start = progress
+                        if (needsRender || renderedWithSearch != hasSearch) render()
+                        panel.visibility = View.VISIBLE
+                    }
+                    if (dragging) applyProgress((start + distance / travel).coerceIn(0f, 1f))
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    view.isPressed = false
+                    view.parent.requestDisallowInterceptTouchEvent(false)
+                    if (event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        if (dragging) setExpanded(expanded)
+                    } else if (dragging) {
+                        setExpanded(progress >= 0.5f)
+                    } else {
+                        view.performClick()
+                    }
+                    dragging = false
+                }
+            }
+            return true
+        }
     }
 
     private fun cancelAnimation() {
@@ -201,13 +249,10 @@ class ImeTabDropdownController(
         val itemSize = dp(tabSizeDpProvider())
         val itemSpacing = dp(4)
         val gridPadding = dp(4)
-        val height = (gridPadding + rowCount * (itemSize + itemSpacing))
-            .coerceAtMost(dp(KeyboardConfig.getGridHeightDp(context)))
+        travel = gridPadding + rowCount * (itemSize + itemSpacing)
 
-        panel.layoutParams = panel.layoutParams.apply {
-            this.height = height
-        }
-        panel.requestLayout()
+        panel.layoutParams = panel.layoutParams.apply { height = travel }
+        applyProgress(progress)
     }
 
     private fun addTab(key: String, icon: Int, theme: KeyboardTheme) {

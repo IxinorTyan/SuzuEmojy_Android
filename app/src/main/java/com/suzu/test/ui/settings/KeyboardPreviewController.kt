@@ -2,6 +2,8 @@ package com.suzu.test.ui.settings
 
 import android.content.Context
 import android.widget.FrameLayout
+import android.widget.ScrollView
+import androidx.core.view.ancestors
 import androidx.viewpager2.widget.ViewPager2
 import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.ime.config.KeyboardConfig
@@ -41,6 +43,11 @@ internal class KeyboardPreviewController(
     }
 
     init {
+        // Match the bottom-anchored IME inside the settings page's scrolling layout.
+        binding.flGroupDrawer.addOnLayoutChangeListener { view, _, top, _, bottom, _, oldTop, _, oldBottom ->
+            val delta = (bottom - top) - (oldBottom - oldTop)
+            if (delta != 0) view.ancestors.filterIsInstance<ScrollView>().first().scrollBy(0, delta)
+        }
         binding.vpCategoryPager.adapter = pages
         binding.vpCategoryPager.offscreenPageLimit = 1
         binding.vpCategoryPager.registerOnPageChangeCallback(pageCallback)

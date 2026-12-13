@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Rect
 import android.os.SystemClock
+import android.view.MotionEvent
 import android.view.View
 import android.widget.ImageView
 import android.widget.ScrollView
@@ -125,23 +126,28 @@ class KeyboardSettingsPreviewTest {
         assertEquals(23, navigation.getInt("tab_scroll_x", -1))
     }
 
-    @Test fun dropdownReversesWithoutResizingTheKeyboard() {
+    @Test fun groupsPullUpAboveTheGridAndReverseInPlace() {
         ActivityScenario.launch(SettingsAppearanceActivity::class.java).use { scenario ->
             loaded(scenario)
             showPreview(scenario)
             var height = 0
+            var headerY = 0
+            var gridY = 0
+            fun screenY(view: View) = IntArray(2).also { view.getLocationOnScreen(it) }[1]
             var reversed = false
             scenario.onActivity {
                 val keyboard = binding(it).keyboardPreview
                 height = keyboard.root.height
+                headerY = screenY(keyboard.llTabHeaderBar)
+                gridY = screenY(keyboard.flGridContainer)
                 val panel = keyboard.svImeTabDropdown
                 val observer = object : android.view.ViewTreeObserver.OnPreDrawListener {
                     override fun onPreDraw(): Boolean {
-                        if (panel.alpha > 0f && panel.alpha < 1f) {
+                        val distance = keyboard.flGroupDrawer.height
+                        if (distance in 1 until panel.height) {
                             panel.viewTreeObserver.removeOnPreDrawListener(this)
-                            val y = panel.translationY
                             keyboard.btnTabDropdown.performClick()
-                            reversed = panel.translationY == y && keyboard.root.height == height
+                            reversed = keyboard.flGroupDrawer.layoutParams.height == distance
                         }
                         return true
                     }
@@ -160,14 +166,32 @@ class KeyboardSettingsPreviewTest {
                 scenario.onActivity {
                     val keyboard = binding(it).keyboardPreview
                     val panel = keyboard.svImeTabDropdown
-                    ready = reversed && keyboard.root.height == height && if (visible) {
-                        panel.visibility == View.VISIBLE && panel.alpha == 1f && panel.translationY == 0f
-                    } else panel.visibility == View.GONE
+                    val travel = if (visible) panel.height else 0
+                    ready = reversed && keyboard.root.height == height + travel &&
+                        screenY(keyboard.llTabHeaderBar) == headerY - travel &&
+                        screenY(keyboard.flGridContainer) == gridY &&
+                        if (visible) panel.visibility == View.VISIBLE && travel > 0
+                        else panel.visibility == View.GONE
                 }
                 ready
             }
             awaitPanel(false)
-            scenario.onActivity { binding(it).keyboardPreview.btnTabDropdown.performClick() }
+            scenario.onActivity {
+                val keyboard = binding(it).keyboardPreview
+                val button = keyboard.btnTabDropdown
+                val distance = keyboard.svImeTabDropdown.layoutParams.height
+                val down = SystemClock.uptimeMillis()
+                fun drag(action: Int, dy: Float) {
+                    val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                        button.width / 2f, button.height / 2f - dy, 0)
+                    button.dispatchTouchEvent(event)
+                    event.recycle()
+                }
+                drag(MotionEvent.ACTION_DOWN, 0f)
+                drag(MotionEvent.ACTION_MOVE, distance * 0.65f)
+                assertEquals(distance * 0.65f, keyboard.flGroupDrawer.layoutParams.height.toFloat(), 1f)
+                drag(MotionEvent.ACTION_UP, distance * 0.65f)
+            }
             awaitPanel(true)
             scenario.onActivity {
                 binding(it).keyboardPreview.glImeTabDropdown.findViewWithTag<View>("ALL").performClick()

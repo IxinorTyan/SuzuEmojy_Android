@@ -56,16 +56,9 @@
     </LinearLayout>
 
     <FrameLayout
-        android:id="@+id/flGridContainer"
+        android:id="@+id/flGroupDrawer"
         android:layout_width="match_parent"
-        android:layout_height="190dp"
-        android:background="#202020">
-
-        <androidx.viewpager2.widget.ViewPager2
-            android:id="@+id/vpCategoryPager"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent" />
-
+        android:layout_height="0dp">
         <ScrollView
             android:id="@+id/svImeTabDropdown"
             android:layout_width="match_parent"
@@ -82,6 +75,18 @@
                 android:padding="2dp"
                 android:alignmentMode="alignMargins" />
         </ScrollView>
+    </FrameLayout>
+
+    <FrameLayout
+        android:id="@+id/flGridContainer"
+        android:layout_width="match_parent"
+        android:layout_height="190dp"
+        android:background="#202020">
+
+        <androidx.viewpager2.widget.ViewPager2
+            android:id="@+id/vpCategoryPager"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
     </FrameLayout>
 
     <LinearLayout
