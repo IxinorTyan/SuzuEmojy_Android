@@ -26,14 +26,12 @@ import com.suzu.test.ime.sender.WeChatImageSender
 import com.suzu.test.ime.sender.ImageSendRoute
 import com.suzu.test.ime.theme.KeyboardNavigationBar
 import com.suzu.test.ime.theme.KeyboardTheme
-import com.suzu.test.ime.theme.KeyboardWallpaper
 import com.suzu.test.ime.theme.ThemeApplier
 import com.suzu.test.ime.ui.KeyboardLayoutApplier
 import com.suzu.test.ime.ui.preview.ImagePreviewPopup
 import com.suzu.test.log.TestLog
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
@@ -60,8 +58,7 @@ class TestImageIME : InputMethodService() {
     private val imeTabDropdown get() = panel?.imeTabDropdown
     internal val panelView: View? get() = binding?.root
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
-    private var wallpaperJob: Job? = null
-    private var wallpaper: KeyboardWallpaper.Frame? = null
+    internal val wallpaper get() = panel?.wallpaper
     private lateinit var navigationBar: KeyboardNavigationBar
     private lateinit var imageSender: ImageSender
     private var wechatExperiment: WeChatImageSender? = null
@@ -137,26 +134,21 @@ class TestImageIME : InputMethodService() {
         val host = FrameLayout(this)
         val root = viewBinding.root
         val transferred = root.parent != null
+        // The host is laid out in the IME even while the panel still belongs to the cover.
+        navigationBar.bind(host)
         fun attach() {
             host.minimumHeight = 0
             host.addView(root, FrameLayout.LayoutParams(-1, -2))
-            navigationBar.bind(root)
+            keyboard.onWallpaperChanged = { frame ->
+                navigationBar.apply(KeyboardTheme.current(this), frame)
+            }
+            keyboard.onWallpaperChanged(keyboard.wallpaper)
         }
         if (transferred) {
             host.minimumHeight = root.height
             cover?.onTransfer = { if (panel === keyboard) attach() }
         } else {
             attach()
-        }
-        wallpaperJob?.cancel()
-        wallpaperJob = serviceScope.launch {
-            KeyboardWallpaper.frames(this@TestImageIME).collect { frame ->
-                wallpaper = frame
-                val theme = KeyboardTheme.current(this@TestImageIME)
-                ThemeApplier.applyWallpaper(viewBinding, theme, frame)
-                navigationBar.apply(theme, frame)
-                categoryPagerAdapter?.setWallpaperVisible(frame != null)
-            }
         }
 
         setupSendDiagnostics(viewBinding)

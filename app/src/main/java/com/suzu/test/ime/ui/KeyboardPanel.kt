@@ -8,11 +8,14 @@ import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.theme.KeyboardTheme
+import com.suzu.test.ime.theme.KeyboardWallpaper
 import com.suzu.test.ime.theme.ThemeApplier
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** One grid and one set of collectors, even when the panel starts in the handoff window. */
 internal class KeyboardPanel(context: Context) {
@@ -23,6 +26,10 @@ internal class KeyboardPanel(context: Context) {
     var imeTabDropdown: ImeTabDropdownController? = null
         private set
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val firstWallpaper = CompletableDeferred<Unit>()
+    var wallpaper: KeyboardWallpaper.Frame? = null
+        private set
+    var onWallpaperChanged: (KeyboardWallpaper.Frame?) -> Unit = {}
     var onTap: (ImageItem) -> Unit = {}
     var onPreview: (ImageItem, View) -> Unit = { _, _ -> }
     var onScroll: () -> Unit = {}
@@ -65,6 +72,15 @@ internal class KeyboardPanel(context: Context) {
 
         KeyboardLayoutApplier.apply(context, viewBinding)
         ThemeApplier.applyTo(viewBinding, KeyboardTheme.current(context), null)
+        scope.launch {
+            KeyboardWallpaper.frames(context).collect { frame ->
+                wallpaper = frame
+                ThemeApplier.applyWallpaper(viewBinding, KeyboardTheme.current(context), frame)
+                pagerAdapter.setWallpaperVisible(frame != null)
+                onWallpaperChanged(frame)
+                firstWallpaper.complete(Unit)
+            }
+        }
         viewBinding.btnExit.setOnClickListener { onExit() }
 
         val tb = KeyboardTabBar(
@@ -117,6 +133,8 @@ internal class KeyboardPanel(context: Context) {
             viewBinding.vpCategoryPager.setCurrentItem(initialPos, false)
         }
     }
+
+    suspend fun awaitWallpaper() = firstWallpaper.await()
 
     fun destroy() {
         imeTabDropdown?.destroy()

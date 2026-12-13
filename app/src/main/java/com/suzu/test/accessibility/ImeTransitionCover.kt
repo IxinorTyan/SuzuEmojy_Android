@@ -1,6 +1,5 @@
 package com.suzu.test.accessibility
 
-import android.graphics.Canvas
 import android.graphics.PixelFormat
 import android.graphics.Bitmap
 import android.graphics.Picture
@@ -16,12 +15,15 @@ import android.view.WindowManager.LayoutParams
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.animation.PathInterpolator
 import android.widget.FrameLayout
+import android.widget.ImageView
 import androidx.annotation.RequiresApi
 import androidx.core.view.doOnPreDraw
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.ImeHost
 import com.suzu.test.ime.TestImageIME
 import com.suzu.test.ime.theme.KeyboardTheme
+import com.suzu.test.ime.theme.KeyboardWallpaper
+import com.suzu.test.ime.theme.WallpaperDrawable
 import com.suzu.test.ime.ui.KeyboardPanel
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -34,7 +36,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     private val wm = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val expire = Runnable { hide() }
-    private var overlay: FrameLayout? = null
+    private var overlay: Surface? = null
     private var keyboard: KeyboardPanel? = null
     private var host: ImeHost? = null
     private var original: AccessibilityNodeInfo? = null
@@ -44,21 +46,45 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     private var ready = false
 
     // Record only our own view tree. No screen capture or third-party keyboard content.
-    @RequiresApi(30)
     private inner class Surface : FrameLayout(service) {
-        private var frame: Bitmap? = null
+        private val baseColor = KeyboardTheme.current(service).gridBg
+        private val backdrop = View(service)
+        private val snapshot = ImageView(service)
+
+        init {
+            setBackgroundColor(baseColor)
+            addView(backdrop, LayoutParams(-1, -1))
+        }
+
+        fun setWallpaper(frame: KeyboardWallpaper.Frame?) {
+            backdrop.background = frame?.let { WallpaperDrawable(it, baseColor) }
+        }
+
+        fun enter(content: View) {
+            content.translationY = 10f * resources.displayMetrics.density
+            alpha = 1f
+            // Fade both layers over an opaque base, but keep the image anchored.
+            for (layer in listOf(backdrop, content)) {
+                layer.alpha = 0.35f
+                layer.animate().translationY(0f).alpha(1f)
+                    .setInterpolator(enterCurve).setDuration(150L).start()
+            }
+        }
+
+        @RequiresApi(30)
         fun retain(view: View) {
             if (!view.isLaidOut) return
             val picture = Picture()
             val canvas = picture.beginRecording(view.width, view.height)
             try { view.draw(canvas) } finally { picture.endRecording() }
-            frame = Bitmap.createBitmap(picture)
-            invalidate()
+            snapshot.setImageBitmap(Bitmap.createBitmap(picture))
+            addView(snapshot, view.width, view.height)
         }
 
-        override fun dispatchDraw(canvas: Canvas) {
-            frame?.let { canvas.drawBitmap(it, 0f, 0f, null) }
-            super.dispatchDraw(canvas)
+        fun exit() {
+            snapshot.animate().translationY(8f * resources.displayMetrics.density)
+                .setInterpolator(exitCurve).setDuration(115L).start()
+            animate().alpha(0f).setInterpolator(exitCurve).setDuration(115L)
         }
 
         override fun dispatchTouchEvent(event: MotionEvent): Boolean {
@@ -86,21 +112,21 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             title = "suzu_ime_transition"
             if (!entering) flags = flags or LayoutParams.FLAG_NOT_TOUCHABLE
         }
-        val view = Surface().apply {
-            setBackgroundColor(KeyboardTheme.current(service).gridBg)
-        }
+        val view = Surface()
         if (entering) {
             val editor = withContext(Dispatchers.IO) { service.currentEditor(target) }
             original = editor
             host = target
             val panel = KeyboardPanel(service)
             keyboard = panel
+            panel.onWallpaperChanged = view::setWallpaper
             panel.onTap = ::select
             panel.onExit = { service.cancelImeSwitch("面板退出") }
             view.addView(panel.viewBinding.root, FrameLayout.LayoutParams(-1, -2))
         } else {
-            val source = TestImageIME.instance?.panelView ?: return
-            view.retain(source)
+            val ime = TestImageIME.instance ?: return
+            view.setWallpaper(ime.wallpaper)
+            view.retain(ime.panelView ?: return)
         }
         val firstPage = CompletableDeferred<Unit>()
         val checkPage = ViewTreeObserver.OnPreDrawListener {
@@ -117,15 +143,12 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         wm.addView(view, params)
         overlay = view
         if (entering) {
-            withTimeoutOrNull(320L) { firstPage.await() }
+            withTimeoutOrNull(320L) {
+                firstPage.await()
+                keyboard?.awaitWallpaper()
+            }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
-            // Keep the backing opaque when Android drops the outgoing IME surface.
-            val content = view.getChildAt(0)
-            content.translationY = 10f * view.resources.displayMetrics.density
-            content.alpha = 0.35f
-            view.alpha = 1f
-            content.animate().translationY(0f).alpha(1f)
-                .setInterpolator(enterCurve).setDuration(150L).start()
+            view.enter(keyboard?.viewBinding?.root ?: return)
         }
         val drawn = CompletableDeferred<Unit>()
         view.doOnPreDraw {
@@ -173,7 +196,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             params.flags = params.flags or LayoutParams.FLAG_NOT_TOUCHABLE
             wm.updateViewLayout(view, params)
         }
-        if (Build.VERSION.SDK_INT >= 30) keyboard?.let { (view as Surface).retain(it.viewBinding.root) }
+        if (Build.VERSION.SDK_INT >= 30) keyboard?.let { view.retain(it.viewBinding.root) }
         attachToIme()
         val target = host
         val item = pending
@@ -181,15 +204,13 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (item != null && target != null && original != null && original == service.currentEditor(target)) {
             TestImageIME.instance?.sendFromHandoff(item, target.packageName)
         }
-        val fade = view.animate().alpha(0f)
         if (returning) {
-            fade.translationY(8f * view.resources.displayMetrics.density)
-                .setInterpolator(exitCurve).setDuration(115L)
+            view.exit()
         } else {
             // The same grid is already visible underneath. Don't animate it twice.
-            fade.setStartDelay(16L).setDuration(65L)
+            view.animate().alpha(0f).setStartDelay(16L).setDuration(65L)
         }
-        fade.withEndAction { if (overlay === view) hide() }.start()
+        view.animate().withEndAction { if (overlay === view) hide() }.start()
     }
 
     private fun attachToIme() {
