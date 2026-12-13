@@ -4,6 +4,16 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ImeSwitchAttemptTest {
+    @Test fun focusChecksDoNotConsumeRetriesAndSuccessfulRecoveryGetsTimeToSettle() {
+        val attempt = ImeSwitchAttempt(0)
+        repeat(6) { assertTrue(attempt.canProbeFocus(it * 16L)) }
+        attempt.recordRecovery(100)
+        assertFalse(attempt.canProbeFocus(399))
+        assertTrue(attempt.canProbeFocus(400))
+        attempt.recordRecovery(400)
+        assertFalse(attempt.canProbeFocus(1000))
+    }
+
     @Test fun lifecycleProtectionEndsAtDeadlineEvenBeforeTimeoutCallbackRuns() {
         val attempt = ImeSwitchAttempt(1000)
         assertTrue(attempt.isActive(3499))

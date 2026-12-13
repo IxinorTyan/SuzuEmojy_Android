@@ -673,8 +673,8 @@ class TestAccessibilityService : AccessibilityService() {
                 override fun showOwnImeFor(host: ImeHost) =
                     TestImageIME.instance?.requestShowForHost(host.packageName) == true
                 override fun clickEditor(
-                    host: ImeHost, editor: ImeEditorRecovery.Identity?, stillAllowed: () -> Boolean
-                ) { clickTargetEditor(host, editor, stillAllowed) }
+                    host: ImeHost, editor: ImeEditorRecovery.Identity?, lostFocusOnly: Boolean, stillAllowed: () -> Boolean
+                ) = clickTargetEditor(host, editor, lostFocusOnly, stillAllowed)
                 override fun clearSearch() = ImeSearchStateHolder.clearSearch()
                 override fun releaseSearchGuard() = ImeSearchStateHolder.onSearchImeShown()
                 override fun log(message: String, failure: Throwable?) {
@@ -768,8 +768,13 @@ class TestAccessibilityService : AccessibilityService() {
     private fun clickTargetEditor(
         target: ImeHost,
         savedEditor: ImeEditorRecovery.Identity?,
+        lostFocusOnly: Boolean,
         stillAllowed: () -> Boolean
     ): Boolean {
+        if (lostFocusOnly) {
+            val original = savedEditor?.original ?: return false
+            if (!original.refresh() || original.isFocused) return false
+        }
         val window = windows.firstOrNull { it.isFocused && it.id == target.windowId } ?: return false
         val root = window.root ?: return false
         var focused: AccessibilityNodeInfo? = null
@@ -777,6 +782,7 @@ class TestAccessibilityService : AccessibilityService() {
         try {
             if (root.packageName?.toString() != target.packageName) return false
             focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (lostFocusOnly && focused?.isEditable == true) return false
             val editor = if (savedEditor?.viewId != null) {
                 candidates = root.findAccessibilityNodeInfosByViewId(savedEditor.viewId)
                 val index = ImeEditorRecovery.choose(savedEditor, focused?.let(::editorCandidate),
@@ -785,7 +791,7 @@ class TestAccessibilityService : AccessibilityService() {
             } else if (savedEditor != null) {
                 savedEditor.original?.takeIf { node ->
                     (focused?.isEditable != true || focused == node) &&
-                        node.refresh() && node.windowId == target.windowId &&
+                        node.refresh() && !node.isFocused && node.windowId == target.windowId &&
                         node.className?.toString() == savedEditor.className && !node.isPassword
                 }
             } else focused

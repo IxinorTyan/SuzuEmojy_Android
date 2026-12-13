@@ -217,9 +217,12 @@ class ImeHandoffCoordinatorTest {
         override fun ownImeShowingFor(host: ImeHost) = ownVisible && focused == host
         override fun canShowOwnImeFor(host: ImeHost) = ownBound && focused == host
         override fun showOwnImeFor(host: ImeHost): Boolean { showRequests++; return true }
-        override fun clickEditor(host: ImeHost, editor: ImeEditorRecovery.Identity?, stillAllowed: () -> Boolean) {
+        override fun clickEditor(host: ImeHost, editor: ImeEditorRecovery.Identity?, lostFocusOnly: Boolean, stillAllowed: () -> Boolean): Boolean {
             onEditorLookup()
-            if (stillAllowed()) { clicks++; clickedEditors += editor }
+            if (!stillAllowed()) return false
+            clicks++
+            clickedEditors += editor
+            return true
         }
         override fun clearSearch() { searchClears++ }
         override fun releaseSearchGuard() { guardsReleased++ }

@@ -40,7 +40,7 @@ internal class ImeHandoffCoordinator(
         fun ownImeShowingFor(host: ImeHost): Boolean
         fun canShowOwnImeFor(host: ImeHost): Boolean
         fun showOwnImeFor(host: ImeHost): Boolean
-        fun clickEditor(host: ImeHost, editor: ImeEditorRecovery.Identity?, stillAllowed: () -> Boolean)
+        fun clickEditor(host: ImeHost, editor: ImeEditorRecovery.Identity?, lostFocusOnly: Boolean, stillAllowed: () -> Boolean): Boolean
         fun clearSearch()
         fun releaseSearchGuard()
         fun log(message: String, failure: Throwable? = null)
@@ -176,6 +176,8 @@ internal class ImeHandoffCoordinator(
         var destinationObserved = false
         var revealed = false
         var recovered = false
+        val switchedAt = now()
+        val exactEditor = savedEditor?.original != null
         var verifiedImeWindowId: Int? = null
         while (attempt.isActive(now())) {
             val current = platform.selectedImeId()
@@ -213,20 +215,24 @@ internal class ImeHandoffCoordinator(
                 return
             }
             val bound = toOwnIme && hostReady && platform.canShowOwnImeFor(host)
+            val elapsed = observedAt - switchedAt
+            val checkLostFocus = exactEditor && hostReady && !visible && !bound &&
+                elapsed >= 16L && attempt.canProbeFocus(observedAt)
             if (attempt.takeShowRequest(observedAt, bound, visible)) {
                 val requested = platform.showOwnImeFor(host)
                 platform.log("IME 交接主动显示: target=$host requested=$requested elapsed=${observedAt - attempt.startedAt}ms")
-            } else if (attempt.takeClick(observedAt, hostReady, visible, savedEditor?.original != null)) {
-                recovered = true
-                withContext(worker) {
-                    if (attempt.isActive(now())) {
-                        platform.clickEditor(host, savedEditor) {
-                            matchesDestination(platform.selectedImeId()) && attempt.isActive(now())
-                        }
+            } else if (checkLostFocus || (!exactEditor && attempt.takeClick(observedAt, hostReady, visible))) {
+                val clicked = withContext(worker) {
+                    attempt.isActive(now()) && platform.clickEditor(host, savedEditor, exactEditor) {
+                        matchesDestination(platform.selectedImeId()) && attempt.isActive(now())
                     }
                 }
+                if (clicked) {
+                    if (exactEditor) attempt.recordRecovery(now())
+                    recovered = true
+                }
             }
-            delay(50L)
+            delay(if (exactEditor && !visible && !recovered && elapsed < 160L) 16L else 50L)
         }
     }
 }
