@@ -30,7 +30,7 @@ internal class ImeHandoffCoordinator(
         fun selectOwnIme(): Boolean
         fun selectPreviousIme(id: String): Boolean
         fun restoreSelection()
-        suspend fun showCover()
+        suspend fun showCover(host: ImeHost, entering: Boolean)
         fun revealKeyboard(recovered: Boolean)
         fun hideCover()
         fun focusedHost(known: ImeHost?): ImeHost?
@@ -162,9 +162,10 @@ internal class ImeHandoffCoordinator(
         val savedEditor = if (request.fromSearch) null else withContext(worker) { platform.captureEditor(host) }
         if (!attempt.isActive(now())) return
         val initialIme = platform.selectedImeId()
-        if (!matchesDestination(initialIme)) platform.showCover()
+        if (!matchesDestination(initialIme)) platform.showCover(host, toOwnIme)
         if (!attempt.isActive(now()) || initialIme != platform.selectedImeId()) return
         val switched = withContext(worker) {
+            if (!request.fromSearch && platform.focusedHost(host) != host) return@withContext false
             if (toOwnIme) platform.selectOwnIme() else platform.selectPreviousIme(expectedImeId)
         }
         if (!attempt.isActive(now())) return

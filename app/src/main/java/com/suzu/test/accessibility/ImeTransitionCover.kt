@@ -1,44 +1,122 @@
 package com.suzu.test.accessibility
 
-import android.accessibilityservice.AccessibilityService
+import android.graphics.Canvas
 import android.graphics.PixelFormat
+import android.graphics.Bitmap
+import android.graphics.Picture
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.WindowManager.LayoutParams
+import android.view.accessibility.AccessibilityNodeInfo
+import android.widget.FrameLayout
+import androidx.annotation.RequiresApi
 import androidx.core.view.doOnPreDraw
+import com.suzu.test.ime.ImageItem
+import com.suzu.test.ime.ImeHost
+import com.suzu.test.ime.TestImageIME
 import com.suzu.test.ime.theme.KeyboardTheme
+import com.suzu.test.ime.ui.KeyboardPanel
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
-/** Draw only Suzu's own background while Android has neither IME surface attached. */
-internal class ImeTransitionCover(private val service: AccessibilityService) {
+internal class ImeTransitionCover(private val service: TestAccessibilityService) {
     private val wm = service.getSystemService(WindowManager::class.java)
     private val handler = Handler(Looper.getMainLooper())
     private val expire = Runnable { hide() }
-    private var panel: View? = null
+    private var overlay: FrameLayout? = null
+    private var keyboard: KeyboardPanel? = null
+    private var host: ImeHost? = null
+    private var original: AccessibilityNodeInfo? = null
+    private var pending: ImageItem? = null
+    var onTransfer: (() -> Unit)? = null
+    private var touching = false
+    private var ready = false
 
-    suspend fun show(top: Int) {
+    // Record only our own view tree. No screen capture or third-party keyboard content.
+    @RequiresApi(30)
+    private inner class Surface : FrameLayout(service) {
+        private var frame: Bitmap? = null
+        fun retain(view: View) {
+            if (!view.isLaidOut) return
+            val picture = Picture()
+            val canvas = picture.beginRecording(view.width, view.height)
+            try { view.draw(canvas) } finally { picture.endRecording() }
+            frame = Bitmap.createBitmap(picture)
+            invalidate()
+        }
+
+        override fun dispatchDraw(canvas: Canvas) {
+            frame?.let { canvas.drawBitmap(it, 0f, 0f, null) }
+            super.dispatchDraw(canvas)
+        }
+
+        override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+            if (alpha == 0f || keyboard == null) return true
+            touching = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
+            super.dispatchTouchEvent(event)
+            if (!touching && ready) post { if (this@ImeTransitionCover.overlay === this) transfer() }
+            return true
+        }
+    }
+
+    suspend fun show(top: Int, target: ImeHost, entering: Boolean) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
         val bounds = wm.currentWindowMetrics.bounds
         val height = bounds.bottom - top
         if (height <= 0 || height > bounds.height() / 2) return
         val params = LayoutParams(
             bounds.width(), height, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_NOT_TOUCHABLE or
-                LayoutParams.FLAG_LAYOUT_IN_SCREEN,
-            PixelFormat.OPAQUE
+            LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                LayoutParams.FLAG_HARDWARE_ACCELERATED,
+            PixelFormat.TRANSLUCENT
         ).apply {
             setFitInsetsTypes(0)
             gravity = Gravity.BOTTOM
             title = "suzu_ime_transition"
+            if (!entering) flags = flags or LayoutParams.FLAG_NOT_TOUCHABLE
         }
-        val view = View(service).apply {
-            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        val view = Surface().apply {
             setBackgroundColor(KeyboardTheme.current(service).gridBg)
+        }
+        if (entering) {
+            val editor = withContext(Dispatchers.IO) { service.currentEditor(target) }
+            original = editor
+            host = target
+            val panel = KeyboardPanel(service)
+            keyboard = panel
+            panel.onTap = ::select
+            panel.onExit = { service.cancelImeSwitch("面板退出") }
+            view.addView(panel.viewBinding.root, FrameLayout.LayoutParams(-1, -2))
+        } else {
+            val source = TestImageIME.instance?.panelView ?: return
+            view.retain(source)
+        }
+        val firstPage = CompletableDeferred<Unit>()
+        val checkPage = ViewTreeObserver.OnPreDrawListener {
+            val panel = keyboard
+            if (panel != null && panel.pagerAdapter.hasVisibleContent(panel.viewBinding.vpCategoryPager.currentItem)) {
+                firstPage.complete(Unit)
+            }
+            true
+        }
+        if (entering) {
+            view.alpha = 0f
+            view.viewTreeObserver.addOnPreDrawListener(checkPage)
+        }
+        wm.addView(view, params)
+        overlay = view
+        if (entering) {
+            withTimeoutOrNull(320L) { firstPage.await() }
+            view.viewTreeObserver.removeOnPreDrawListener(checkPage)
+            view.alpha = 1f
         }
         val drawn = CompletableDeferred<Unit>()
         view.doOnPreDraw {
@@ -48,23 +126,68 @@ internal class ImeTransitionCover(private val service: AccessibilityService) {
                 view.postOnAnimation { drawn.complete(Unit) }
             }
         }
-        wm.addView(view, params)
-        panel = view
-        handler.postDelayed(expire, 700L)
+        view.invalidate()
+        handler.postDelayed(expire, 950L)
         withTimeoutOrNull(64L) { drawn.await() }
     }
 
+    fun claimPanel(pkg: String?): KeyboardPanel? =
+        keyboard?.takeIf { pkg != null && pkg == host?.packageName && onTransfer == null }
+
+    fun select(item: ImageItem) {
+        if (original != null && pending == null) pending = item
+    }
+
     fun reveal(recovered: Boolean) {
-        val view = panel ?: return
-        // A re-focused editor reports visibility at the start of the IME slide-in.
-        view.animate().alpha(0f).setStartDelay(if (recovered) 135L else 0L)
-            .setDuration(75L).withEndAction { if (panel === view) hide() }.start()
+        val view = overlay ?: return
+        view.postDelayed({
+            if (overlay === view) {
+                ready = true
+                if (!touching) transfer()
+            }
+        }, if (recovered) 135L else 0L)
+    }
+
+    private fun transfer() {
+        val view = overlay ?: return
+        if (!ready) return
+        ready = false
+        val params = view.layoutParams as LayoutParams
+        if (keyboard != null) {
+            params.flags = params.flags or LayoutParams.FLAG_NOT_TOUCHABLE
+            wm.updateViewLayout(view, params)
+        }
+        if (Build.VERSION.SDK_INT >= 30) keyboard?.let { (view as Surface).retain(it.viewBinding.root) }
+        attachToIme()
+        val target = host
+        val item = pending
+        pending = null
+        if (item != null && target != null && original != null && original == service.currentEditor(target)) {
+            TestImageIME.instance?.sendFromHandoff(item, target.packageName)
+        }
+        view.animate().alpha(0f).setStartDelay(16L).setDuration(65L)
+            .withEndAction { if (overlay === view) hide() }.start()
+    }
+
+    private fun attachToIme() {
+        val panel = keyboard ?: return
+        keyboard = null
+        overlay?.removeView(panel.viewBinding.root)
+        val attach = onTransfer
+        onTransfer = null
+        if (attach == null) panel.destroy() else attach()
     }
 
     fun hide() {
-        val view = panel ?: return
         handler.removeCallbacks(expire)
-        panel = null
+        ready = false
+        touching = false
+        pending = null
+        host = null
+        original = null
+        attachToIme()
+        val view = overlay ?: return
+        overlay = null
         view.animate().cancel()
         wm.removeViewImmediate(view)
     }

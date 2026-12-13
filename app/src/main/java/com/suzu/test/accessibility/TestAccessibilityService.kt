@@ -62,7 +62,7 @@ class TestAccessibilityService : AccessibilityService() {
         private set
 
     private val imeWindows = ImeWindowTracker()
-    private val transitionCover by lazy { ImeTransitionCover(this) }
+    internal val transitionCover by lazy { ImeTransitionCover(this) }
 
     @Volatile
     private var cachedDefaultImePackage: String? = null
@@ -655,9 +655,9 @@ class TestAccessibilityService : AccessibilityService() {
                 override fun selectOwnIme() = switchToTestIme()
                 override fun selectPreviousIme(id: String) = this@TestAccessibilityService.selectPreviousIme(id)
                 override fun restoreSelection() { restorePreviousIme() }
-                override suspend fun showCover() {
+                override suspend fun showCover(host: ImeHost, entering: Boolean) {
                     val state = imeWindows.windowState.value
-                    if (state.visible && state.topPx != null) transitionCover.show(state.topPx)
+                    if (state.visible && state.topPx != null) transitionCover.show(state.topPx, host, entering)
                 }
                 override fun revealKeyboard(recovered: Boolean) = transitionCover.reveal(recovered)
                 override fun hideCover() = transitionCover.hide()
@@ -729,6 +729,13 @@ class TestAccessibilityService : AccessibilityService() {
             } finally { root.recycle() }
         }
         return null
+    }
+
+    internal fun currentEditor(host: ImeHost): AccessibilityNodeInfo? {
+        val window = windows.firstOrNull { it.isFocused && it.id == host.windowId } ?: return null
+        return window.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf {
+            it.isEditable && !it.isPassword && it.packageName == host.packageName
+        }
     }
 
     private fun captureEditorIdentity(target: ImeHost): ImeEditorRecovery.Identity? {
