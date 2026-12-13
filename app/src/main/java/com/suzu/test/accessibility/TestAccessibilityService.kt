@@ -62,6 +62,7 @@ class TestAccessibilityService : AccessibilityService() {
         private set
 
     private val imeWindows = ImeWindowTracker()
+    internal val transitionCover by lazy { ImeTransitionCover(this) }
 
     @Volatile
     private var cachedDefaultImePackage: String? = null
@@ -654,6 +655,12 @@ class TestAccessibilityService : AccessibilityService() {
                 override fun selectOwnIme() = switchToTestIme()
                 override fun selectPreviousIme(id: String) = this@TestAccessibilityService.selectPreviousIme(id)
                 override fun restoreSelection() { restorePreviousIme() }
+                override suspend fun showCover(host: ImeHost, entering: Boolean) {
+                    val state = imeWindows.windowState.value
+                    if (state.visible && state.topPx != null) transitionCover.show(state.topPx, host, entering)
+                }
+                override fun revealKeyboard(recovered: Boolean) = transitionCover.reveal(recovered)
+                override fun hideCover() = transitionCover.hide()
                 override fun focusedHost(known: ImeHost?) = captureInputTarget(known)
                 override fun captureEditor(host: ImeHost) = captureEditorIdentity(host)
                 override fun visibleImeWindow(packageName: String, knownId: Int?) =
@@ -724,6 +731,13 @@ class TestAccessibilityService : AccessibilityService() {
         return null
     }
 
+    internal fun currentEditor(host: ImeHost): AccessibilityNodeInfo? {
+        val window = windows.firstOrNull { it.isFocused && it.id == host.windowId } ?: return null
+        return window.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)?.takeIf {
+            it.isEditable && !it.isPassword && it.packageName == host.packageName
+        }
+    }
+
     private fun captureEditorIdentity(target: ImeHost): ImeEditorRecovery.Identity? {
         val window = windows.firstOrNull { it.isFocused && it.id == target.windowId } ?: return null
         val root = window.root ?: return null
@@ -732,10 +746,14 @@ class TestAccessibilityService : AccessibilityService() {
             if (root.packageName?.toString() != target.packageName) return null
             editor = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
             val viewId = editor?.viewIdResourceName
-            val saved = if (editor?.isEditable == true && !viewId.isNullOrEmpty()) {
-                ImeEditorRecovery.Identity(viewId, editor?.className?.toString())
+            val saved = if (editor?.isEditable == true && !editor.isPassword) {
+                ImeEditorRecovery.Identity(viewId, editor.className?.toString()).also {
+                    if (viewId == null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        it.original = AccessibilityNodeInfo(editor)
+                    }
+                }
             } else null
-            TestLog.i(MODULE, "切回前记录输入框: target=$target editor=$saved")
+            TestLog.i(MODULE, "切换前记录输入框: target=$target editor=$saved")
             return saved
         } finally {
             if (editor !== root) editor?.recycle()
@@ -759,16 +777,26 @@ class TestAccessibilityService : AccessibilityService() {
         try {
             if (root.packageName?.toString() != target.packageName) return false
             focused = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
-            val editor = if (savedEditor != null) {
+            val editor = if (savedEditor?.viewId != null) {
                 candidates = root.findAccessibilityNodeInfosByViewId(savedEditor.viewId)
                 val index = ImeEditorRecovery.choose(savedEditor, focused?.let(::editorCandidate),
                     candidates.map(::editorCandidate))
                 index?.let { candidates[it] }
+            } else if (savedEditor != null) {
+                savedEditor.original?.takeIf { node ->
+                    (focused?.isEditable != true || focused == node) &&
+                        node.refresh() && node.windowId == target.windowId &&
+                        node.className?.toString() == savedEditor.className && !node.isPassword
+                }
             } else focused
             val ready = editor?.isEditable == true && editor?.isVisibleToUser == true && editor?.isEnabled == true
             // Window and node lookup can block; check that the request still owns the
             // selected keyboard immediately before acting.
             if (ready && windows.any { it.isFocused && it.id == target.windowId } && stillAllowed()) {
+                if (editor != null && !editor.isFocused && savedEditor?.original != null) {
+                    editor.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+                    if (!stillAllowed()) return false
+                }
                 val clicked = editor?.performAction(AccessibilityNodeInfo.ACTION_CLICK)
                 TestLog.i(MODULE, "IME 交接补充点击: target=$target accepted=$clicked savedEditor=$savedEditor focused=${editor?.isFocused}")
                 return clicked == true

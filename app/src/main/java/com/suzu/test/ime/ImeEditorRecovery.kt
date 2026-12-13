@@ -2,7 +2,10 @@ package com.suzu.test.ime
 
 /** Identity-based recovery after a host drops input focus during a keyboard switch. */
 internal object ImeEditorRecovery {
-    data class Identity(val viewId: String, val className: String?)
+    data class Identity(val viewId: String?, val className: String?) {
+        // Only for editors without resource IDs. Never include the node in logs or equality.
+        var original: android.view.accessibility.AccessibilityNodeInfo? = null
+    }
     data class Candidate(
         val viewId: String?, val className: String?,
         val editable: Boolean, val visible: Boolean, val enabled: Boolean

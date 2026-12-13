@@ -30,6 +30,9 @@ internal class ImeHandoffCoordinator(
         fun selectOwnIme(): Boolean
         fun selectPreviousIme(id: String): Boolean
         fun restoreSelection()
+        suspend fun showCover(host: ImeHost, entering: Boolean)
+        fun revealKeyboard(recovered: Boolean)
+        fun hideCover()
         fun focusedHost(known: ImeHost?): ImeHost?
         fun captureEditor(host: ImeHost): ImeEditorRecovery.Identity?
         fun visibleImeWindow(packageName: String, knownId: Int?): Int?
@@ -108,6 +111,7 @@ internal class ImeHandoffCoordinator(
 
     private fun detach(request: Request) {
         active = null
+        platform.hideCover()
         request.attempt.cancel()
         request.timeout.cancel()
     }
@@ -155,10 +159,13 @@ internal class ImeHandoffCoordinator(
         }
         platform.log("开始 IME 交接: target=$host fromSearch=${request.fromSearch} destination=$expectedImeId")
         // Some editors lose input focus when the outgoing IME disappears.
-        val savedEditor = if (toOwnIme) null else withContext(worker) { platform.captureEditor(host) }
+        val savedEditor = if (request.fromSearch) null else withContext(worker) { platform.captureEditor(host) }
         if (!attempt.isActive(now())) return
         val initialIme = platform.selectedImeId()
+        if (!matchesDestination(initialIme)) platform.showCover(host, toOwnIme)
+        if (!attempt.isActive(now()) || initialIme != platform.selectedImeId()) return
         val switched = withContext(worker) {
+            if (!request.fromSearch && platform.focusedHost(host) != host) return@withContext false
             if (toOwnIme) platform.selectOwnIme() else platform.selectPreviousIme(expectedImeId)
         }
         if (!attempt.isActive(now())) return
@@ -167,6 +174,8 @@ internal class ImeHandoffCoordinator(
             return
         }
         var destinationObserved = false
+        var revealed = false
+        var recovered = false
         var verifiedImeWindowId: Int? = null
         while (attempt.isActive(now())) {
             val current = platform.selectedImeId()
@@ -195,6 +204,10 @@ internal class ImeHandoffCoordinator(
             val observedAt = now()
             val hostReady = selected && focused == host
             val visible = hostReady && if (toOwnIme) platform.ownImeShowingFor(host) else imeWindowId != null
+            if (visible && !revealed) {
+                platform.revealKeyboard(recovered)
+                revealed = true
+            }
             if (attempt.stable(observedAt, visible)) {
                 platform.log("IME 交接完成: target=$host elapsed=${observedAt - attempt.startedAt}ms")
                 return
@@ -203,7 +216,8 @@ internal class ImeHandoffCoordinator(
             if (attempt.takeShowRequest(observedAt, bound, visible)) {
                 val requested = platform.showOwnImeFor(host)
                 platform.log("IME 交接主动显示: target=$host requested=$requested elapsed=${observedAt - attempt.startedAt}ms")
-            } else if (attempt.takeClick(observedAt, hostReady, visible)) {
+            } else if (attempt.takeClick(observedAt, hostReady, visible, savedEditor?.original != null)) {
+                recovered = true
                 withContext(worker) {
                     if (attempt.isActive(now())) {
                         platform.clickEditor(host, savedEditor) {

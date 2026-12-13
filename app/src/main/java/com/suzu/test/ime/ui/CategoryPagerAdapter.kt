@@ -59,6 +59,23 @@ class CategoryPagerAdapter(
 
     fun getPositionForTab(tabKey: String): Int = tabs.indexOf(tabKey)
 
+    fun hasVisibleContent(position: Int): Boolean {
+        val key = getTabKey(position) ?: return false
+        val page = activeHolders.firstOrNull { it.currentTabKey == key } ?: return false
+        if (pageDataCache[key]?.isEmpty() == true) return true
+        val grid = page.binding.rvPageGrid
+        var visible = 0
+        var loaded = 0
+        for (i in 0 until grid.childCount) {
+            val child = grid.getChildAt(i)
+            if (child.bottom <= 0 || child.top >= grid.height) continue
+            visible++
+            val holder = grid.getChildViewHolder(child) as ImageAdapter.ImageViewHolder
+            if (holder.binding.ivThumbnail.drawable is android.graphics.drawable.BitmapDrawable) loaded++
+        }
+        return visible > 0 && loaded * 5 >= visible * 4
+    }
+
     fun updateSpanCount(newSpanCount: Int) {
         if (spanCount == newSpanCount) return
         spanCount = newSpanCount
