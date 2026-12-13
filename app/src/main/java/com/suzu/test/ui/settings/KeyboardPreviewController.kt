@@ -44,7 +44,7 @@ internal class KeyboardPreviewController(
         binding.vpCategoryPager.adapter = pages
         binding.vpCategoryPager.offscreenPageLimit = 1
         binding.vpCategoryPager.registerOnPageChangeCallback(pageCallback)
-        binding.btnExit.setOnClickListener { dropdown.close() }
+        binding.btnExit.setOnClickListener { dropdown.setExpanded(false) }
         tabs.onTabsStructureChanged = { keys, selected ->
             updatingTabs = true
             try {

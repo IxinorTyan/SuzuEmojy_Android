@@ -125,6 +125,57 @@ class KeyboardSettingsPreviewTest {
         assertEquals(23, navigation.getInt("tab_scroll_x", -1))
     }
 
+    @Test fun dropdownReversesWithoutResizingTheKeyboard() {
+        ActivityScenario.launch(SettingsAppearanceActivity::class.java).use { scenario ->
+            loaded(scenario)
+            showPreview(scenario)
+            var height = 0
+            var reversed = false
+            scenario.onActivity {
+                val keyboard = binding(it).keyboardPreview
+                height = keyboard.root.height
+                val panel = keyboard.svImeTabDropdown
+                val observer = object : android.view.ViewTreeObserver.OnPreDrawListener {
+                    override fun onPreDraw(): Boolean {
+                        if (panel.alpha > 0f && panel.alpha < 1f) {
+                            panel.viewTreeObserver.removeOnPreDrawListener(this)
+                            val y = panel.translationY
+                            keyboard.btnTabDropdown.performClick()
+                            reversed = panel.translationY == y && keyboard.root.height == height
+                        }
+                        return true
+                    }
+                }
+                if (android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    panel.viewTreeObserver.addOnPreDrawListener(observer)
+                }
+                keyboard.btnTabDropdown.performClick()
+                if (!android.animation.ValueAnimator.areAnimatorsEnabled()) {
+                    keyboard.btnTabDropdown.performClick()
+                    reversed = true
+                }
+            }
+            fun awaitPanel(visible: Boolean) = await {
+                var ready = false
+                scenario.onActivity {
+                    val keyboard = binding(it).keyboardPreview
+                    val panel = keyboard.svImeTabDropdown
+                    ready = reversed && keyboard.root.height == height && if (visible) {
+                        panel.visibility == View.VISIBLE && panel.alpha == 1f && panel.translationY == 0f
+                    } else panel.visibility == View.GONE
+                }
+                ready
+            }
+            awaitPanel(false)
+            scenario.onActivity { binding(it).keyboardPreview.btnTabDropdown.performClick() }
+            awaitPanel(true)
+            scenario.onActivity {
+                binding(it).keyboardPreview.glImeTabDropdown.findViewWithTag<View>("ALL").performClick()
+            }
+            awaitPanel(false)
+        }
+    }
+
     @Test fun settingsRefreshHeaderDimensionsButtonsThemeAndGridTogether() {
         ActivityScenario.launch(SettingsAppearanceActivity::class.java).use { scenario ->
             loaded(scenario)

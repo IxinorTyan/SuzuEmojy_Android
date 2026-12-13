@@ -1,14 +1,17 @@
 package com.suzu.test.ime.ui
 
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
 import android.view.LayoutInflater
 import android.view.View
+import android.view.animation.PathInterpolator
 import android.widget.GridLayout
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.core.animation.doOnEnd
 import com.bumptech.glide.Glide
 import com.suzu.test.R
 import com.suzu.test.db.CategoryIconResolver
@@ -25,6 +28,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.abs
 
 class ImeTabDropdownController(
     private val context: Context,
@@ -48,10 +52,18 @@ class ImeTabDropdownController(
     private var observeJob: Job? = null
     private var categories: List<CategoryEntity> = emptyList()
     private var selectedTab = ALL
+    private var expanded = false
+    private var progress = 0f
+    private var animation: ValueAnimator? = null
+    private var renderedWithSearch = false
+    private var needsRender = true
+    private val hasSearch: Boolean
+        get() = includeSearch && !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
 
     init {
         panel.visibility = View.GONE
-        button.setOnClickListener { setExpanded(panel.visibility != View.VISIBLE) }
+        button.setOnClickListener { setExpanded(!expanded) }
+        panel.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ -> applyProgress(progress) }
         grid.addOnLayoutChangeListener { _, left, _, right, _, oldLeft, _, oldRight, _ ->
             if (right - left != oldRight - oldLeft && panel.visibility == View.VISIBLE) {
                 applyColumnCountAndHeight()
@@ -78,14 +90,53 @@ class ImeTabDropdownController(
     }
 
     fun setExpanded(expanded: Boolean) {
-        panel.visibility = if (expanded) View.VISIBLE else View.GONE
-        button.setImageResource(KeyboardConfig.getDropdownIconRes(context))
-        button.contentDescription = "展开分组"
-        if (expanded) render()
+        if (this.expanded == expanded) return
+        this.expanded = expanded
+        button.contentDescription = if (expanded) "收起分组" else "展开分组"
+        cancelAnimation()
+        if (expanded) {
+            if (needsRender || renderedWithSearch != hasSearch) render()
+            panel.visibility = View.VISIBLE
+        }
+        val target = if (expanded) 1f else 0f
+        if (progress == target || !button.isLaidOut || !ValueAnimator.areAnimatorsEnabled()) {
+            finishAnimation()
+            return
+        }
+        val animator = ValueAnimator.ofFloat(progress, target).apply {
+            duration = ((if (expanded) 220 else 170) * abs(target - progress)).toLong().coerceAtLeast(60L)
+            interpolator = if (expanded) PathInterpolator(0.2f, 0f, 0.2f, 1f)
+                else PathInterpolator(0.4f, 0f, 0.6f, 1f)
+            addUpdateListener { applyProgress(it.animatedValue as Float) }
+            doOnEnd { if (animation === it) finishAnimation() }
+        }
+        animation = animator
+        animator.start()
+    }
+
+    private fun applyProgress(value: Float) {
+        progress = value
+        panel.translationY = (value - 1f) * panel.height
+        panel.alpha = value
+    }
+
+    private fun cancelAnimation() {
+        val previous = animation
+        animation = null
+        previous?.cancel()
+    }
+
+    private fun finishAnimation() {
+        animation = null
+        applyProgress(if (expanded) 1f else 0f)
+        if (!expanded) panel.visibility = View.GONE
     }
 
     fun close() {
-        setExpanded(false)
+        cancelAnimation()
+        expanded = false
+        button.contentDescription = "展开分组"
+        finishAnimation()
     }
 
     private fun render() {
@@ -93,8 +144,9 @@ class ImeTabDropdownController(
         grid.columnCount = calculateColumnCount()
         val theme = KeyboardTheme.current(context)
 
-        val hasSearch = includeSearch && !com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value.isNullOrBlank()
-        if (hasSearch) {
+        needsRender = false
+        renderedWithSearch = hasSearch
+        if (renderedWithSearch) {
             addTab(
                 key = "SEARCH",
                 icon = R.drawable.ic_search_24,
@@ -149,7 +201,8 @@ class ImeTabDropdownController(
         val itemSize = dp(tabSizeDpProvider())
         val itemSpacing = dp(4)
         val gridPadding = dp(4)
-        val height = gridPadding + rowCount * (itemSize + itemSpacing)
+        val height = (gridPadding + rowCount * (itemSize + itemSpacing))
+            .coerceAtMost(dp(KeyboardConfig.getGridHeightDp(context)))
 
         panel.layoutParams = panel.layoutParams.apply {
             this.height = height
@@ -281,7 +334,9 @@ class ImeTabDropdownController(
 
     fun refreshTheme() {
         applyButtonTheme()
-        if (panel.visibility == View.VISIBLE) render()
+        needsRender = true
+        if (button.visibility != View.VISIBLE) close()
+        else if (expanded) render()
     }
 
     private fun applyButtonTheme() {
