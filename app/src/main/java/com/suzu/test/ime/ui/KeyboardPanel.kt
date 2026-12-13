@@ -8,11 +8,14 @@ import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.theme.KeyboardTheme
+import com.suzu.test.ime.theme.KeyboardWallpaper
+import com.suzu.test.ime.theme.WallpaperDrawable
 import com.suzu.test.ime.theme.ThemeApplier
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** One grid and one set of collectors, even when the panel starts in the handoff window. */
 internal class KeyboardPanel(context: Context) {
@@ -115,6 +118,16 @@ internal class KeyboardPanel(context: Context) {
         val initialPos = pagerAdapter.getPositionForTab(initialEffectiveTab)
         if (initialPos >= 0) {
             viewBinding.vpCategoryPager.setCurrentItem(initialPos, false)
+        }
+    }
+
+    fun bindBrowserWallpaper(background: View) = scope.launch {
+        val theme = KeyboardTheme.current(background.context)
+        KeyboardWallpaper.frames(background.context).collect { frame ->
+            if (frame != null) background.background = WallpaperDrawable(frame, theme.gridBg)
+            else background.setBackgroundColor(theme.gridBg)
+            ThemeApplier.applyWallpaper(viewBinding, theme, frame)
+            pagerAdapter.setWallpaperVisible(frame != null)
         }
     }
 

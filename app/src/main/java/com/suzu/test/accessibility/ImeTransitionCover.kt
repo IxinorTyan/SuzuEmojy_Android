@@ -23,8 +23,10 @@ import com.suzu.test.ime.ImeHost
 import com.suzu.test.ime.TestImageIME
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.ui.KeyboardPanel
+import com.suzu.test.ime.ui.preview.ImagePreviewPopup
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -42,6 +44,28 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     var onTransfer: (() -> Unit)? = null
     private var touching = false
     private var ready = false
+    private var preview: ImagePreviewPopup? = null
+    private var browserWallpaper: Job? = null
+    var browsing: ImeHost? = null
+        private set
+
+    fun toggleCategories() {
+        keyboard?.viewBinding?.btnTabDropdown?.performClick()
+    }
+
+    fun closeBrowser(animate: Boolean) {
+        if (browsing == null) return
+        browsing = null
+        preview?.dismiss()
+        keyboard?.tabBar?.saveNavigationState()
+        val view = overlay
+        if (animate && view != null && view.alpha > 0f) {
+            keyboard?.onTap = {}
+            view.animate().alpha(0f).translationY(8f * view.resources.displayMetrics.density)
+                .setInterpolator(exitCurve).setDuration(115L)
+                .withEndAction { if (overlay === view) hide() }.start()
+        } else hide()
+    }
 
     // Record only our own view tree. No screen capture or third-party keyboard content.
     @RequiresApi(30)
@@ -70,8 +94,13 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         }
     }
 
-    suspend fun show(top: Int, target: ImeHost, entering: Boolean) {
+    suspend fun show(top: Int, target: ImeHost, entering: Boolean, browse: Boolean = false) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (entering && host == target && pending != null && keyboard != null) {
+            handler.postDelayed(expire, 950L)
+            return
+        }
+        if (overlay != null) hide()
         val bounds = wm.currentWindowMetrics.bounds
         val height = bounds.bottom - top
         if (height <= 0 || height > bounds.height() / 2) return
@@ -90,13 +119,28 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             setBackgroundColor(KeyboardTheme.current(service).gridBg)
         }
         if (entering) {
-            val editor = withContext(Dispatchers.IO) { service.currentEditor(target) }
-            original = editor
+            if (browse) browsing = target
+            else original = withContext(Dispatchers.IO) { service.currentEditor(target) }
             host = target
             val panel = KeyboardPanel(service)
             keyboard = panel
-            panel.onTap = ::select
-            panel.onExit = { service.cancelImeSwitch("面板退出") }
+            if (browse) {
+                browserWallpaper = panel.bindBrowserWallpaper(view)
+                val popup = ImagePreviewPopup(service)
+                preview = popup
+                panel.onPreview = { item, anchor -> popup.show(anchor, item) }
+                panel.onScroll = { popup.dismiss() }
+                panel.onTap = { item ->
+                    if (browsing == target && pending == null) {
+                        popup.dismiss()
+                        service.selectFromBrowser(target, item)
+                    }
+                }
+                panel.onExit = { service.dismissBrowser() }
+            } else {
+                panel.onTap = ::select
+                panel.onExit = { service.cancelImeSwitch("面板退出") }
+            }
             view.addView(panel.viewBinding.root, FrameLayout.LayoutParams(-1, -2))
         } else {
             val source = TestImageIME.instance?.panelView ?: return
@@ -116,6 +160,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         }
         wm.addView(view, params)
         overlay = view
+        if (browse) service.raisePanelGestures()
         if (entering) {
             withTimeoutOrNull(320L) { firstPage.await() }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
@@ -136,12 +181,24 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             }
         }
         view.invalidate()
+        if (browse) return
         handler.postDelayed(expire, 950L)
         withTimeoutOrNull(64L) { drawn.await() }
     }
 
+    fun beginDelivery(target: ImeHost, editor: AccessibilityNodeInfo?, item: ImageItem): Boolean {
+        if (browsing != target || keyboard == null) return false
+        browserWallpaper?.cancel()
+        browserWallpaper = null
+        browsing = null
+        original = editor
+        pending = item
+        keyboard?.onExit = { service.cancelImeSwitch("面板退出") }
+        return true
+    }
+
     fun claimPanel(pkg: String?): KeyboardPanel? =
-        keyboard?.takeIf { pkg != null && pkg == host?.packageName && onTransfer == null }
+        keyboard?.takeIf { browsing == null && pkg != null && pkg == host?.packageName && onTransfer == null }
 
     fun select(item: ImageItem) {
         if (original != null && pending == null) pending = item
@@ -178,7 +235,8 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         val target = host
         val item = pending
         pending = null
-        if (item != null && target != null && original != null && original == service.currentEditor(target)) {
+        if (item != null && target != null && service.captureInputTarget(target) == target &&
+            original == service.currentEditor(target)) {
             TestImageIME.instance?.sendFromHandoff(item, target.packageName)
         }
         val fade = view.animate().alpha(0f)
@@ -206,6 +264,11 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     }
 
     fun hide() {
+        browserWallpaper?.cancel()
+        browserWallpaper = null
+        browsing = null
+        preview?.dismiss()
+        preview = null
         handler.removeCallbacks(expire)
         ready = false
         touching = false

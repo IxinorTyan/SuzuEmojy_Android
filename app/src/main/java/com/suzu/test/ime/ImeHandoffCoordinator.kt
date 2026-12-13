@@ -67,7 +67,7 @@ internal class ImeHandoffCoordinator(
     }
 
     fun openFromSearch(host: ImeHost?): Boolean = start(host, fromSearch = true)
-    fun openFromEditor(): Boolean = start(null, fromSearch = false)
+    fun openFromEditor(host: ImeHost? = null): Boolean = start(host, fromSearch = false)
     fun restoreAndShow(previousImeId: String): Boolean = start(null, fromSearch = false, previousImeId = previousImeId)
 
     private fun start(savedHost: ImeHost?, fromSearch: Boolean, previousImeId: String? = null): Boolean {
@@ -158,6 +158,7 @@ internal class ImeHandoffCoordinator(
             return
         }
         platform.log("开始 IME 交接: target=$host fromSearch=${request.fromSearch} destination=$expectedImeId")
+        if (savedHost != null && !request.fromSearch && withContext(worker) { platform.focusedHost(host) } != host) return
         // Some editors lose input focus when the outgoing IME disappears.
         val savedEditor = if (request.fromSearch) null else withContext(worker) { platform.captureEditor(host) }
         if (!attempt.isActive(now())) return

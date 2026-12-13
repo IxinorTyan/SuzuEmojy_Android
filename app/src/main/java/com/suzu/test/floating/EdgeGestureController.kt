@@ -384,6 +384,12 @@ class EdgeGestureController(
         params.remove(region)
     }
 
+    fun raiseAbovePanel() {
+        removeView(Region.LEFT_LOWER)
+        removeView(Region.RIGHT_LOWER)
+        refreshViews()
+    }
+
     private fun removeViews() {
         Region.entries.forEach(::removeView)
     }

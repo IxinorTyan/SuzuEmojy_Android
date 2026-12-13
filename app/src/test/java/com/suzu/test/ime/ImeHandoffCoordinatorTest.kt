@@ -86,6 +86,16 @@ class ImeHandoffCoordinatorTest {
         assertFalse(handoff.isPending())
     }
 
+    @Test fun selectionFromOldPanelCannotSwitchInAnotherWindowOfSameApp() = runTest {
+        val platform = FakePlatform().apply { focused = chat.copy(windowId = chat.windowId + 1) }
+        coordinator(platform).openFromEditor(chat)
+        advanceUntilIdle()
+        assertTrue(platform.editorCaptures.isEmpty())
+        assertEquals(textIme, platform.selected)
+        assertEquals(0, platform.clicks)
+        assertFalse(platform.covered)
+    }
+
     @Test fun hostChangedWhilePreparingPanelDoesNotSwitchKeyboards() = runTest {
         val platform = FakePlatform()
         platform.onCover = { platform.focused = ImeHost(99, "other.app") }

@@ -134,7 +134,7 @@ class FloatingBallController internal constructor(
                     searchBarController?.show()
                 }
                 FloatingBallConfig.EdgeGestureAction.TOGGLE_FAVORITES -> {
-                    TestImageIME.instance?.toggleFavoritesIfShowing()
+                    toggleCategories()
                 }
                 FloatingBallConfig.EdgeGestureAction.NONE -> {
                     TestLog.i(MODULE, "边缘手势配置为关闭: side=$side, direction=$direction")
@@ -1051,14 +1051,14 @@ class FloatingBallController internal constructor(
                             val dy = event.rawY - initialTouchY
                             if (dy > swipeThreshold && abs(dy) > abs(dx) * 1.3f) {
                                 TestLog.i(MODULE, "下滑悬浮球触发，切换常用/分类夹")
-                                TestImageIME.instance?.toggleFavoritesIfShowing()
+                                toggleCategories()
                             }
                         } else if (isSwipedUp) {
                             val dx = event.rawX - initialTouchX
                             val dy = event.rawY - initialTouchY
                             if (dy < -swipeThreshold && abs(dy) > abs(dx) * 1.3f) {
                                 TestLog.i(MODULE, "上滑悬浮球触发，切换常用/分类夹")
-                                TestImageIME.instance?.toggleFavoritesIfShowing()
+                                toggleCategories()
                             }
                         } else {
                             TestLog.i(MODULE, "横向滑动悬浮球触发，启用顶部搜索框")
@@ -1104,9 +1104,14 @@ class FloatingBallController internal constructor(
         }
     }
 
-    /**
-     * 单击悬浮球 (纯静默切换):
-     */
+    private fun toggleCategories() {
+        val cover = TestAccessibilityService.instance?.transitionCover
+        if (cover?.browsing != null) cover.toggleCategories()
+        else TestImageIME.instance?.toggleFavoritesIfShowing()
+    }
+
+    internal fun raisePanelGestures() = edgeGestureController?.raiseAbovePanel()
+
     fun onFloatingBallActionTriggered() {
         TestLog.i(MODULE, "========== 悬浮球动作触发 (静默切换) ==========")
 

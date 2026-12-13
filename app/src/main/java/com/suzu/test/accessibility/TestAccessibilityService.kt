@@ -18,6 +18,8 @@ import com.suzu.test.floating.FloatingBallConfig
 import com.suzu.test.floating.FloatingBallController
 import com.suzu.test.floating.BallAppWhitelist
 import com.suzu.test.ime.TestImageIME
+import com.suzu.test.ime.ImageItem
+import kotlinx.coroutines.Job
 import com.suzu.test.ime.ImeEditorRecovery
 import com.suzu.test.ime.ImeHandoffCoordinator
 import com.suzu.test.ime.ImeHost
@@ -63,11 +65,13 @@ class TestAccessibilityService : AccessibilityService() {
 
     private val imeWindows = ImeWindowTracker()
     internal val transitionCover by lazy { ImeTransitionCover(this) }
+    private var panelJob: Job? = null
 
     @Volatile
     private var cachedDefaultImePackage: String? = null
 
     private fun onImeLifecycleChanged(visible: Boolean) {
+        if (visible && transitionCover.browsing != null) dismissBrowser(false)
         if (!visible) onImeInputConnectionChanged()
         windowEpoch++
         imeWindows.onOwnImeLifecycle(visible, SystemClock.uptimeMillis())
@@ -253,6 +257,11 @@ class TestAccessibilityService : AccessibilityService() {
             it.type == AccessibilityWindowInfo.TYPE_INPUT_METHOD && isImeWindowValid(it.bounds, screenHeight)
         }.minOfOrNull { it.bounds.top }
         imeWindows.onAccessibilitySnapshot(available = true, imeTopPx = imeTop, now = SystemClock.uptimeMillis())
+        transitionCover.browsing?.let { host ->
+            if (imeTop == null || snapshot.none {
+                    it.id == host.windowId && it.focused && it.type == AccessibilityWindowInfo.TYPE_APPLICATION
+                }) dismissBrowser(false)
+        }
         if (foregroundAppPackage == null) {
             val pkg = snapshot.firstOrNull { it.focused || it.active }?.pkg
             if (!pkg.isNullOrEmpty() && pkg != "com.android.systemui") {
@@ -569,6 +578,7 @@ class TestAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
+        dismissBrowser(false)
         TestLog.i(MODULE, "onConfigurationChanged: 屏幕配置/方向改变，重新校准悬浮球位置")
         ballController?.onScreenConfigurationChanged()
     }
@@ -702,6 +712,7 @@ class TestAccessibilityService : AccessibilityService() {
     fun onImeInputConnectionChanged() = imeHandoff.onInputChanged()
 
     fun cancelImeSwitch(reason: String) {
+        dismissBrowser(false)
         imeHandoff.cancel()
         TestLog.i(MODULE, "结束 IME 显示请求: $reason")
     }
@@ -709,7 +720,45 @@ class TestAccessibilityService : AccessibilityService() {
     /** Search passes the chat window captured before the overlay took focus. */
     internal fun switchToTestImeAndEnsureShown(target: ImeHost?): Boolean = imeHandoff.openFromSearch(target)
 
-    fun switchToTestImeFromCurrentEditor(): Boolean = imeHandoff.openFromEditor()
+    internal fun raisePanelGestures() { ballController?.raisePanelGestures() }
+
+    internal fun dismissBrowser(animate: Boolean = true) {
+        panelJob?.cancel()
+        panelJob = null
+        transitionCover.closeBrowser(animate)
+    }
+
+    fun switchToTestImeFromCurrentEditor(): Boolean {
+        if (panelJob?.isActive == true || transitionCover.browsing != null) {
+            dismissBrowser()
+            return true
+        }
+        val top = imeWindows.windowState.value.topPx
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R || top == null ||
+            top < getScreenHeight() / 2) return imeHandoff.openFromEditor()
+
+        imeHandoff.cancel()
+        panelJob = windowScope.launch {
+            val target = withContext(Dispatchers.IO) { captureInputTarget() } ?: return@launch
+            val currentTop = imeWindows.windowState.value.topPx ?: return@launch
+            transitionCover.show(currentTop, target, entering = true, browse = true)
+        }
+        return true
+    }
+
+    internal fun selectFromBrowser(target: ImeHost, item: ImageItem) {
+        if (panelJob?.isActive == true) return
+        panelJob = windowScope.launch {
+            val (focused, editor) = withContext(Dispatchers.IO) {
+                captureInputTarget(target) to currentEditor(target)
+            }
+            if (focused != target || !imeWindows.windowState.value.visible) {
+                transitionCover.closeBrowser(false)
+                return@launch
+            }
+            if (transitionCover.beginDelivery(target, editor, item)) imeHandoff.openFromEditor(target)
+        }
+    }
 
     fun restorePreviousImeAndEnsureShown(): Boolean {
         val previous = savedPreviousIme() ?: return false
