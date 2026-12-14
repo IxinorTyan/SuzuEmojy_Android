@@ -21,6 +21,7 @@ import androidx.core.view.doOnPreDraw
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.ImeHost
 import com.suzu.test.ime.TestImageIME
+import com.suzu.test.ime.config.KeyboardConfig
 import com.suzu.test.ime.theme.KeyboardTheme
 import com.suzu.test.ime.theme.KeyboardWallpaper
 import com.suzu.test.ime.theme.WallpaperDrawable
@@ -90,10 +91,30 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     }
 
     suspend fun show(top: Int, target: ImeHost, entering: Boolean) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            if (entering) {
+                val size = android.graphics.Point()
+                @Suppress("DEPRECATION")
+                wm.defaultDisplay.getSize(size)
+                if (top in 1 until size.y) KeyboardConfig.rememberOriginalHeight(service, size.y - top)
+            }
+            return
+        }
         val metrics = wm.currentWindowMetrics
         val bounds = metrics.bounds
-        val height = bounds.bottom - top
+        // The IME surface also contains the transparent space reserved for the drawer.
+        val visibleTop = if (entering) top else TestImageIME.instance?.panelView?.let { root ->
+            val location = IntArray(2)
+            root.getLocationOnScreen(location)
+            location[1]
+        } ?: top
+        val height = bounds.bottom - visibleTop
+        val bottom = metrics.windowInsets.getInsets(
+            WindowInsets.Type.navigationBars() or WindowInsets.Type.mandatorySystemGestures()
+        ).bottom
+        if (entering && height > bottom && height < bounds.height()) {
+            KeyboardConfig.rememberOriginalHeight(service, height - bottom)
+        }
         if (height <= 0 || height > bounds.height() / 2) return
         val params = LayoutParams(
             bounds.width(), height, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
@@ -116,11 +137,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             panel.onWallpaperChanged = view::setWallpaper
             panel.onTap = ::select
             panel.onExit = { service.cancelImeSwitch("面板退出") }
-            // Size the crop for Suzu, not for the keyboard being replaced.
             val binding = panel.viewBinding
-            val bottom = metrics.windowInsets.getInsets(
-                WindowInsets.Type.navigationBars() or WindowInsets.Type.mandatorySystemGestures()
-            ).bottom
             params.height = binding.llTabHeaderBar.layoutParams.height +
                 binding.flGridContainer.layoutParams.height + bottom
             view.addView(binding.root, FrameLayout.LayoutParams(-1, -2))

@@ -14,7 +14,7 @@ internal object KeyboardLayoutApplier {
         val size = (KeyboardConfig.getTabIconSizeDp(context) * density).toInt()
         val padding = (8 * density).toInt()
         binding.flGridContainer.layoutParams = binding.flGridContainer.layoutParams.apply {
-            height = (KeyboardConfig.getGridHeightDp(context) * density).toInt()
+            height = KeyboardConfig.gridHeightPx(context, size)
         }
         binding.llTabHeaderBar.layoutParams = binding.llTabHeaderBar.layoutParams.apply { height = size }
         fun configure(button: ImageButton, visible: Boolean) {

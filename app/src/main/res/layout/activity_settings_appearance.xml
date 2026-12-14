@@ -253,7 +253,19 @@
                         android:layout_marginVertical="12dp" />
 
                     <!-- 键盘高度调节 -->
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchFollowKeyboardHeight"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:saveEnabled="false"
+                        android:text="键盘高度跟随原键盘"
+                        android:textColor="@color/ui_ink"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
                     <LinearLayout
+                        android:id="@+id/layoutManualHeight"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:orientation="horizontal"
@@ -283,6 +295,7 @@
 
                     <SeekBar
                         android:id="@+id/sbKeyboardHeight"
+                        android:saveEnabled="false"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:max="280"

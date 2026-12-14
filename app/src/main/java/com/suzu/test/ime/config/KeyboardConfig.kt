@@ -6,6 +6,7 @@ import com.suzu.test.R
 object KeyboardConfig {
     const val SP_NAME = "app_settings"
     const val KEY_GRID_HEIGHT_DP = "keyboard_grid_height_dp"
+    private const val FOLLOW_HEIGHT = "keyboard_follow_original_height"
     const val KEY_SPAN_COUNT = "keyboard_span_count"
 
     const val DEFAULT_GRID_HEIGHT_DP = 190
@@ -46,6 +47,34 @@ object KeyboardConfig {
     const val DROPDOWN_POSITION_LEFT = "left"
     const val DROPDOWN_POSITION_RIGHT = "right"
     const val DEFAULT_DROPDOWN_POSITION = DROPDOWN_POSITION_LEFT
+
+    fun followsOriginalHeight(context: Context): Boolean =
+        context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).getBoolean(FOLLOW_HEIGHT, true)
+
+    fun setFollowOriginalHeight(context: Context, follow: Boolean) {
+        context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(FOLLOW_HEIGHT, follow).apply()
+    }
+
+    private fun originalHeightKey(context: Context) =
+        "keyboard_original_height_dp_${context.resources.configuration.orientation}"
+
+    fun rememberOriginalHeight(context: Context, contentPx: Int) {
+        val dp = contentPx / context.resources.displayMetrics.density
+        context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).edit()
+            .putFloat(originalHeightKey(context), dp).apply()
+    }
+
+    fun gridHeightPx(context: Context, headerPx: Int): Int {
+        val density = context.resources.displayMetrics.density
+        if (followsOriginalHeight(context)) {
+            val dp = context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
+                .getFloat(originalHeightKey(context), 0f)
+            if (dp > 0f) return (Math.round(dp * density) - headerPx)
+                .coerceAtLeast((MIN_GRID_HEIGHT_DP * density).toInt())
+        }
+        return (getGridHeightDp(context) * density).toInt()
+    }
 
     fun getGridHeightDp(context: Context): Int {
         val sp = context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)

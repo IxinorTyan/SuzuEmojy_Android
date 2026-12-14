@@ -91,5 +91,6 @@ internal class WallpaperDrawable(
     }
 
     @Deprecated("Deprecated by Android")
-    override fun getOpacity(): Int = if (layerAlpha == 255 && drawingTop == 0) PixelFormat.OPAQUE else PixelFormat.TRANSLUCENT
+    // The window format is chosen before layout sets the transparent drawer inset.
+    override fun getOpacity(): Int = PixelFormat.TRANSLUCENT
 }

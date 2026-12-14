@@ -246,6 +246,20 @@ class SettingsAppearanceActivity : AppCompatActivity() {
     }
 
     private fun setupKeyboardAdjusters() {
+        fun showManualHeight(follow: Boolean) {
+            val visibility = if (follow) View.GONE else View.VISIBLE
+            binding.layoutManualHeight.visibility = visibility
+            binding.sbKeyboardHeight.visibility = visibility
+        }
+        val follow = KeyboardConfig.followsOriginalHeight(this)
+        binding.switchFollowKeyboardHeight.isChecked = follow
+        showManualHeight(follow)
+        binding.switchFollowKeyboardHeight.setOnCheckedChangeListener { _, enabled ->
+            KeyboardConfig.setFollowOriginalHeight(this, enabled)
+            showManualHeight(enabled)
+            keyboardPreview?.refresh()
+        }
+
         val currentHeight = KeyboardConfig.getGridHeightDp(this)
         binding.sbKeyboardHeight.progress = currentHeight - KeyboardConfig.MIN_GRID_HEIGHT_DP
         binding.tvHeightValue.text = "$currentHeight dp"

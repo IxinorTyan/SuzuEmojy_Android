@@ -7,6 +7,7 @@ import android.content.Context
 import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.provider.Settings
+import android.view.Gravity
 import android.view.View
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
@@ -124,6 +125,17 @@ class TestImageIME : InputMethodService() {
         }
     }
 
+    private var inputHost: FrameLayout? = null
+
+    override fun onComputeInsets(outInsets: Insets) {
+        super.onComputeInsets(outInsets)
+        val root = panelView ?: return
+        if (root.parent !== inputHost || !isInputViewShown || isFullscreenMode) return
+        // The unused part of the drawer belongs to the editor, including touch.
+        outInsets.contentTopInsets += root.top
+        outInsets.visibleTopInsets += root.top
+    }
+
     override fun onCreateInputView(): View {
         TestLog.i(MODULE, "onCreateInputView: 创建 SuzuEmojy 键盘界面")
         panel?.destroy()
@@ -131,12 +143,23 @@ class TestImageIME : InputMethodService() {
         val keyboard = cover?.claimPanel(currentInputEditorInfo?.packageName) ?: KeyboardPanel(this)
         panel = keyboard
         val viewBinding = keyboard.viewBinding
-        val host = FrameLayout(this)
         val root = viewBinding.root
+        // Keep the same window surface throughout a pull. Resizing it on every
+        // frame can move the entire grid while the compositor catches up.
+        val host = object : FrameLayout(this) {
+            override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                if (isFullscreenMode || root.parent !== this || viewBinding.btnTabDropdown.visibility != View.VISIBLE) return
+                val full = viewBinding.svImeTabDropdown.layoutParams.height.coerceAtLeast(0)
+                val unused = full - viewBinding.flGroupDrawer.measuredHeight
+                setMeasuredDimension(measuredWidth, resolveSize(measuredHeight + unused, heightMeasureSpec))
+            }
+        }
+        inputHost = host
         val transferred = root.parent != null
         fun attach() {
             host.minimumHeight = 0
-            host.addView(root, FrameLayout.LayoutParams(-1, -2))
+            host.addView(root, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
             navigationBar.bind(root)
             keyboard.onWallpaperChanged = { frame ->
                 navigationBar.apply(KeyboardTheme.current(this), frame)

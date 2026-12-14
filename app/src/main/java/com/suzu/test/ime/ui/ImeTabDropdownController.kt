@@ -104,7 +104,7 @@ class ImeTabDropdownController(
             panel.visibility = View.VISIBLE
         }
         val target = if (expanded) 1f else 0f
-        if (progress == target || !button.isLaidOut || !ValueAnimator.areAnimatorsEnabled()) {
+        if (progress == target || !ValueAnimator.areAnimatorsEnabled()) {
             finishAnimation()
             return
         }
