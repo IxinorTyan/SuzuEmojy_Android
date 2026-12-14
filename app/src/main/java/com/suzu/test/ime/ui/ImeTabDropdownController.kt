@@ -3,6 +3,7 @@ package com.suzu.test.ime.ui
 import android.animation.ValueAnimator
 import android.content.Context
 import android.content.res.ColorStateList
+import android.view.Choreographer
 import android.view.LayoutInflater
 import android.view.MotionEvent
 import android.view.View
@@ -13,7 +14,6 @@ import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.ScrollView
 import android.widget.TextView
-import androidx.core.animation.doOnEnd
 import com.bumptech.glide.Glide
 import com.suzu.test.R
 import com.suzu.test.db.CategoryIconResolver
@@ -48,7 +48,7 @@ class ImeTabDropdownController(
         private const val ALL = "ALL"
         private const val MIN_COLUMN_COUNT = 3
         private const val TAB_ICON_SCALE = 0.72f
-        private val PULL_CURVE = PathInterpolator(0.34f, 0.08f, 0.42f, 1f)
+        private val PULL_CURVE = PathInterpolator(0.32f, 0.12f, 0.52f, 1f)
     }
 
     private val resourcesDir = File(context.filesDir, "resources")
@@ -59,7 +59,8 @@ class ImeTabDropdownController(
     private var progress = 0f
     private val drawer = panel.parent as View
     private var travel = 0
-    private var animation: ValueAnimator? = null
+    private val choreographer = Choreographer.getInstance()
+    private var animation: Choreographer.FrameCallback? = null
     private var renderedWithSearch = false
     private var needsRender = true
     private val hasSearch: Boolean
@@ -107,15 +108,31 @@ class ImeTabDropdownController(
             finishAnimation()
             return
         }
-        val animator = ValueAnimator.ofFloat(progress, target).apply {
-            // Give the first few IME layouts time to draw before the fastest part of the pull.
-            duration = ((if (expanded) 340 else 300) * abs(target - progress)).toLong().coerceAtLeast(90L)
-            interpolator = PULL_CURVE
-            addUpdateListener { applyProgress(it.animatedValue as Float) }
-            doOnEnd { if (animation === it) finishAnimation() }
+        val start = progress
+        val duration = ((if (expanded) 380 else 320) * abs(target - start)).coerceAtLeast(90f)
+        val pull = object : Choreographer.FrameCallback {
+            private var lastFrame = 0L
+            private var elapsed = 0f
+
+            override fun doFrame(frameTimeNanos: Long) {
+                if (animation !== this) return
+                // Start on this vsync, never the last draw of an idle keyboard.
+                // Bound each step so a slow IME resize can't skip the pull.
+                if (lastFrame != 0L) {
+                    elapsed += ((frameTimeNanos - lastFrame) / 1_000_000f).coerceAtMost(56f)
+                }
+                lastFrame = frameTimeNanos
+                if (elapsed >= duration) {
+                    finishAnimation()
+                    return
+                }
+                val fraction = PULL_CURVE.getInterpolation(elapsed / duration)
+                applyProgress(start + (target - start) * fraction)
+                choreographer.postFrameCallback(this)
+            }
         }
-        animation = animator
-        animator.start()
+        animation = pull
+        choreographer.postFrameCallback(pull)
     }
 
     private fun applyProgress(value: Float) {
@@ -171,9 +188,8 @@ class ImeTabDropdownController(
     }
 
     private fun cancelAnimation() {
-        val previous = animation
+        animation?.let { choreographer.removeFrameCallback(it) }
         animation = null
-        previous?.cancel()
     }
 
     private fun finishAnimation() {
