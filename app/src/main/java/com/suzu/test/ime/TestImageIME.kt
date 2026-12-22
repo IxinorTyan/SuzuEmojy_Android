@@ -16,6 +16,7 @@ import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
 import com.suzu.test.BuildConfig
+import com.suzu.test.R
 import com.suzu.test.accessibility.TestAccessibilityService
 import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.db.DatabaseProvider
@@ -160,6 +161,22 @@ class TestImageIME : InputMethodService() {
             private val threshold = (32 * resources.displayMetrics.density).toInt()
             private var startTop = 0
             private var travel = 0
+            private var closing = false
+            private var touchY = 0
+
+            override fun onStartNestedScroll(child: View, target: View, axes: Int): Boolean =
+                target.id == R.id.rvPageGrid && extraHeight > 0 && expansion?.isRunning != true
+
+            override fun onNestedScroll(
+                target: View, dxConsumed: Int, dyConsumed: Int, dxUnconsumed: Int, dyUnconsumed: Int
+            ) {
+                // Start the pull only with the part of the drag left after scrolling to the first row.
+                if (dyUnconsumed >= 0 || travel != 0) return
+                closing = true
+                travel = extraHeight
+                startTop = touchY + dyUnconsumed
+                setExtraHeight((travel + dyUnconsumed).coerceAtLeast(0))
+            }
 
             private fun setExtraHeight(height: Int) {
                 if (extraHeight == height) return
@@ -168,8 +185,10 @@ class TestImageIME : InputMethodService() {
             }
 
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                touchY = event.y.toInt()
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
+                        closing = false
                         // Measure overshoot from the original edge, not the moving header.
                         startTop = root.top
                         val y = event.y - startTop
@@ -178,15 +197,17 @@ class TestImageIME : InputMethodService() {
                         ) minOf(startTop, maxPanelHeight - root.height) else 0
                     }
                     MotionEvent.ACTION_MOVE -> if (travel > 0) {
-                        setExtraHeight((startTop - event.y.toInt()).coerceIn(0, travel))
+                        val initial = if (closing) travel else 0
+                        setExtraHeight((initial + startTop - touchY).coerceIn(0, travel))
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (travel > 0) {
-                        val expand = event.actionMasked == MotionEvent.ACTION_UP &&
-                            startTop - event.y >= minOf(threshold, travel)
-                        val target = if (expand) travel else 0
+                        val distance = if (closing) event.y - startTop else startTop - event.y
+                        val commit = event.actionMasked == MotionEvent.ACTION_UP &&
+                            distance >= minOf(threshold, travel)
+                        val target = if (closing != commit) travel else 0
                         if (extraHeight != target) {
                             expansion = ValueAnimator.ofInt(extraHeight, target).apply {
-                                duration = if (expand) 280L else 150L
+                                duration = if (commit) 280L else 150L
                                 interpolator = DecelerateInterpolator()
                                 addUpdateListener { setExtraHeight(it.animatedValue as Int) }
                                 start()
