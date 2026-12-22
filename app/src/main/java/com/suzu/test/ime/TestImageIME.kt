@@ -1,5 +1,6 @@
 package com.suzu.test.ime
 
+import android.animation.ValueAnimator
 import android.content.ClipboardManager
 import android.content.ClipData
 import android.content.ComponentName
@@ -8,6 +9,8 @@ import android.inputmethodservice.InputMethodService
 import android.os.Build
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.animation.DecelerateInterpolator
 import android.view.View
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
@@ -126,12 +129,15 @@ class TestImageIME : InputMethodService() {
     }
 
     private var inputHost: FrameLayout? = null
+    private var baseGridHeight = 0
+    private var extraHeight = 0
+    private var expansion: ValueAnimator? = null
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
         val root = panelView ?: return
         if (root.parent !== inputHost || !isInputViewShown || isFullscreenMode) return
-        // The unused part of the drawer belongs to the editor, including touch.
+        // The unused space above the panel belongs to the editor, including touch.
         outInsets.contentTopInsets += root.top
         outInsets.visibleTopInsets += root.top
     }
@@ -144,15 +150,70 @@ class TestImageIME : InputMethodService() {
         panel = keyboard
         val viewBinding = keyboard.viewBinding
         val root = viewBinding.root
+        val grid = viewBinding.flGridContainer
+        val maxPanelHeight = (resources.displayMetrics.heightPixels * 0.70f).toInt()
+        baseGridHeight = grid.layoutParams.height
+        extraHeight = 0
         // Keep the same window surface throughout a pull. Resizing it on every
         // frame can move the entire grid while the compositor catches up.
         val host = object : FrameLayout(this) {
+            private val threshold = (32 * resources.displayMetrics.density).toInt()
+            private var startTop = 0
+            private var travel = 0
+
+            private fun setExtraHeight(height: Int) {
+                if (extraHeight == height) return
+                extraHeight = height
+                grid.requestLayout()
+            }
+
+            override fun dispatchTouchEvent(event: MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> {
+                        // Measure overshoot from the original edge, not the moving header.
+                        startTop = root.top
+                        val y = event.y - startTop
+                        travel = if (!isFullscreenMode && extraHeight == 0 &&
+                            expansion?.isRunning != true && y >= grid.top && y < grid.bottom
+                        ) minOf(startTop, maxPanelHeight - root.height) else 0
+                    }
+                    MotionEvent.ACTION_MOVE -> if (travel > 0) {
+                        setExtraHeight((startTop - event.y.toInt()).coerceIn(0, travel))
+                    }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (travel > 0) {
+                        val expand = event.actionMasked == MotionEvent.ACTION_UP &&
+                            startTop - event.y >= minOf(threshold, travel)
+                        val target = if (expand) travel else 0
+                        if (extraHeight != target) {
+                            expansion = ValueAnimator.ofInt(extraHeight, target).apply {
+                                duration = if (expand) 280L else 150L
+                                interpolator = DecelerateInterpolator()
+                                addUpdateListener { setExtraHeight(it.animatedValue as Int) }
+                                start()
+                            }
+                        }
+                        travel = 0
+                    }
+                }
+                return super.dispatchTouchEvent(event)
+            }
+
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+                if (isFullscreenMode || root.parent !== this) {
+                    super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                    return
+                }
+                val drawer = viewBinding.flGroupDrawer.layoutParams.height
+                // Let the drawer use expanded rows first, then give them back when it closes.
+                val available = maxPanelHeight - root.paddingBottom -
+                    viewBinding.llTabHeaderBar.layoutParams.height - drawer
+                grid.layoutParams.height = (baseGridHeight + extraHeight)
+                    .coerceIn(baseGridHeight, maxOf(baseGridHeight, available))
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                if (isFullscreenMode || root.parent !== this || viewBinding.btnTabDropdown.visibility != View.VISIBLE) return
-                val full = viewBinding.svImeTabDropdown.layoutParams.height.coerceAtLeast(0)
-                val unused = full - viewBinding.flGroupDrawer.measuredHeight
-                setMeasuredDimension(measuredWidth, resolveSize(measuredHeight + unused, heightMeasureSpec))
+                val full = if (viewBinding.btnTabDropdown.visibility == View.VISIBLE)
+                    viewBinding.svImeTabDropdown.layoutParams.height.coerceAtLeast(0) else 0
+                val base = measuredHeight - grid.measuredHeight + baseGridHeight - drawer
+                setMeasuredDimension(measuredWidth, resolveSize(maxOf(maxPanelHeight, base + full), heightMeasureSpec))
             }
         }
         inputHost = host
@@ -455,9 +516,14 @@ class TestImageIME : InputMethodService() {
     }
 
     fun applyKeyboardConfigLayout() {
+        expansion?.cancel()
         val targetSpanCount = KeyboardConfig.getSpanCount(this)
         categoryPagerAdapter?.updateSpanCount(targetSpanCount)
-        binding?.let { KeyboardLayoutApplier.apply(this, it) }
+        binding?.let {
+            KeyboardLayoutApplier.apply(this, it)
+            baseGridHeight = it.flGridContainer.layoutParams.height
+            extraHeight = 0
+        }
         if (!KeyboardConfig.isTabDropdownEnabled(this)) {
             imeTabDropdown?.close()
         }
@@ -485,6 +551,7 @@ class TestImageIME : InputMethodService() {
     }
 
     override fun onFinishInputView(finishingInput: Boolean) {
+        expansion?.cancel()
         tabBar?.saveNavigationState()
         previewPopup?.dismiss()
         imeTabDropdown?.close()
