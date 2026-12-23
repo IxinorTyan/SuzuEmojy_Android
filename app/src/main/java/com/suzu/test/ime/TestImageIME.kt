@@ -214,6 +214,9 @@ class TestImageIME : InputMethodService() {
 
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 touchY = event.y.toInt()
+                // Keep the grid's drag and fling in the coordinates it had on DOWN.
+                // Otherwise the rising panel cancels out the finger's upward motion.
+                val offsetY = if (travel > 0 && !closing) (root.top - startTop).toFloat() else 0f
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         closing = false
@@ -237,7 +240,12 @@ class TestImageIME : InputMethodService() {
                         travel = 0
                     }
                 }
-                return super.dispatchTouchEvent(event)
+                event.offsetLocation(0f, offsetY)
+                try {
+                    return super.dispatchTouchEvent(event)
+                } finally {
+                    event.offsetLocation(0f, -offsetY)
+                }
             }
 
             override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
