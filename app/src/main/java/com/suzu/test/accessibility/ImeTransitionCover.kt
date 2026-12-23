@@ -115,7 +115,9 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (entering && height > bottom && height < bounds.height()) {
             KeyboardConfig.rememberOriginalHeight(service, height - bottom)
         }
-        if (height <= 0 || height > bounds.height() / 2) return
+        // Only the incoming handoff estimates height from another IME's window.
+        // On return the measured Suzu panel can legitimately be taller than half the screen.
+        if (height <= 0 || (entering && height > bounds.height() / 2)) return
         val params = LayoutParams(
             bounds.width(), height, LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             LayoutParams.FLAG_NOT_FOCUSABLE or LayoutParams.FLAG_LAYOUT_IN_SCREEN or
