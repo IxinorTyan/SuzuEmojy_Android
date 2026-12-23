@@ -18,6 +18,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import androidx.annotation.RequiresApi
 import androidx.core.view.doOnPreDraw
+import androidx.viewpager2.widget.ViewPager2
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.ImeHost
 import com.suzu.test.ime.TestImageIME
@@ -42,7 +43,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
     private var pending: ImageItem? = null
     var onTransfer: (() -> Unit)? = null
     private var touching = false
-    private var ready = false
+    private var awaitingImeFrame = false
 
     // Record only our own view tree. No screen capture or third-party keyboard content.
     private inner class Surface : FrameLayout(service) {
@@ -85,7 +86,6 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             if (alpha == 0f || keyboard == null) return true
             touching = event.actionMasked != MotionEvent.ACTION_UP && event.actionMasked != MotionEvent.ACTION_CANCEL
             super.dispatchTouchEvent(event)
-            if (!touching && ready) post { if (this@ImeTransitionCover.overlay === this) transfer() }
             return true
         }
     }
@@ -191,16 +191,12 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (original != null && pending == null) pending = item
     }
 
-    fun reveal() {
-        if (overlay == null) return
-        ready = true
-        if (!touching) transfer()
-    }
-
-    private fun transfer() {
-        val view = overlay ?: return
-        if (!ready) return
-        ready = false
+    fun tryReveal(): Boolean {
+        val view = overlay ?: return true
+        if (host != null && keyboard == null) return !awaitingImeFrame
+        val pager = keyboard?.viewBinding?.vpCategoryPager
+        // Removing the panel from this window stops ViewPager2 mid-snap.
+        if (touching || (pager != null && pager.scrollState != ViewPager2.SCROLL_STATE_IDLE)) return false
         val returning = host == null
         val params = view.layoutParams as LayoutParams
         if (keyboard != null) {
@@ -221,10 +217,17 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         } else {
             // The system may still be translating the new IME surface after its
             // first commit. Keep only the non-touchable snapshot until it settles.
-            TestImageIME.instance?.panelView?.afterFrame {
-                view.postDelayed({ if (overlay === view) hide() }, 170L)
+            TestImageIME.instance?.panelView?.let { panel ->
+                awaitingImeFrame = true
+                panel.afterFrame {
+                    if (overlay === view) {
+                        awaitingImeFrame = false
+                        view.postDelayed({ if (overlay === view) hide() }, 170L)
+                    }
+                }
             }
         }
+        return !awaitingImeFrame
     }
 
     private fun attachToIme() {
@@ -239,7 +242,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
 
     fun hide() {
         // The coordinator owns cancellation and the handoff deadline.
-        ready = false
+        awaitingImeFrame = false
         touching = false
         pending = null
         host = null

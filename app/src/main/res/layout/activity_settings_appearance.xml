@@ -301,6 +301,17 @@
                         android:max="280"
                         android:layout_marginTop="8dp" />
 
+                    <androidx.appcompat.widget.SwitchCompat
+                        android:id="@+id/switchSwipeExpansion"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:minHeight="48dp"
+                        android:saveEnabled="false"
+                        android:text="滑动展开与收起键盘"
+                        android:textColor="@color/ui_ink"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
                     <View
                         android:layout_width="match_parent"
                         android:layout_height="1dp"

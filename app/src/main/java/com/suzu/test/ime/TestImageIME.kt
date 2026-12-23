@@ -134,6 +134,7 @@ class TestImageIME : InputMethodService() {
 
     private var inputHost: FrameLayout? = null
     private var baseGridHeight = 0
+    private var swipeExpansionEnabled = true
     private var extraHeight = 0
     private var expansion: ValueAnimator? = null
     private val retractCurve = PathInterpolator(0.24f, 0.08f, 0.18f, 1f)
@@ -223,7 +224,7 @@ class TestImageIME : InputMethodService() {
                         // Measure overshoot from the original edge, not the moving header.
                         startTop = root.top
                         val y = event.y - startTop
-                        travel = if (!isFullscreenMode && extraHeight == 0 &&
+                        travel = if (swipeExpansionEnabled && !isFullscreenMode && extraHeight == 0 &&
                             expansion?.isRunning != true && y >= grid.top && y < grid.bottom
                         ) minOf(startTop, maxPanelHeight - root.height) else 0
                     }
@@ -270,6 +271,9 @@ class TestImageIME : InputMethodService() {
         fun attach() {
             host.minimumHeight = 0
             host.addView(root, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+            // Detaching from the cover stops an in-flight page snap, even if
+            // the selected category hasn't changed. Finish it in the new window.
+            if (transferred) viewBinding.vpCategoryPager.run { setCurrentItem(currentItem, false) }
             navigationBar.bind(root)
             keyboard.onWallpaperChanged = { frame ->
                 navigationBar.apply(KeyboardTheme.current(this), frame)
@@ -566,6 +570,7 @@ class TestImageIME : InputMethodService() {
 
     fun applyKeyboardConfigLayout() {
         expansion?.cancel()
+        swipeExpansionEnabled = KeyboardConfig.isSwipeExpansionEnabled(this)
         val targetSpanCount = KeyboardConfig.getSpanCount(this)
         categoryPagerAdapter?.updateSpanCount(targetSpanCount)
         binding?.let {

@@ -659,7 +659,7 @@ class TestAccessibilityService : AccessibilityService() {
                     val state = imeWindows.windowState.value
                     if (state.visible && state.topPx != null) transitionCover.show(state.topPx, host, entering)
                 }
-                override fun revealKeyboard() = transitionCover.reveal()
+                override fun tryRevealKeyboard() = transitionCover.tryReveal()
                 override fun hideCover() {
                     transitionCover.hide()
                     ballController?.syncEdgeGestures()

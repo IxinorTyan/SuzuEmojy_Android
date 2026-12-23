@@ -105,6 +105,19 @@ class ImeHandoffCoordinatorTest {
         assertFalse(handoff.isPending())
     }
 
+    @Test fun stableKeyboardWaitsForTheDraggedPageAndFirstFrame() = runTest {
+        val platform = FakePlatform().apply { ownVisible = true; canReveal = false }
+        val handoff = coordinator(platform)
+        handoff.openFromEditor()
+        advanceTimeBy(600)
+        assertTrue(handoff.isPending())
+        assertTrue(platform.covered)
+        platform.canReveal = true
+        advanceTimeBy(100)
+        assertFalse(handoff.isPending())
+        assertFalse(platform.covered)
+    }
+
     @Test fun hostChangedWhilePreparingPanelDoesNotSwitchKeyboards() = runTest {
         val platform = FakePlatform()
         platform.onCover = { platform.focused = ImeHost(99, "other.app") }
@@ -198,7 +211,11 @@ class ImeHandoffCoordinatorTest {
         var covered = false
         var onCover: () -> Unit = {}
         override suspend fun showCover(host: ImeHost, entering: Boolean) { covered = true; onCover() }
-        override fun revealKeyboard() { covered = false }
+        var canReveal = true
+        override fun tryRevealKeyboard(): Boolean {
+            if (canReveal) covered = false
+            return canReveal
+        }
         override fun hideCover() { covered = false }
         override val ownPackage = "example.suzu"
         var selected: String? = textIme

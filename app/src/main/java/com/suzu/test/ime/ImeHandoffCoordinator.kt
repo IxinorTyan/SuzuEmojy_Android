@@ -31,7 +31,7 @@ internal class ImeHandoffCoordinator(
         fun selectPreviousIme(id: String): Boolean
         fun restoreSelection()
         suspend fun showCover(host: ImeHost, entering: Boolean)
-        fun revealKeyboard()
+        fun tryRevealKeyboard(): Boolean
         fun hideCover()
         fun focusedHost(known: ImeHost?): ImeHost?
         fun captureEditor(host: ImeHost): ImeEditorRecovery.Identity?
@@ -209,10 +209,9 @@ internal class ImeHandoffCoordinator(
             val stable = attempt.stable(observedAt, visible)
             // A transient hide resets visibleSince, including between successive window polls.
             if (!revealed && attempt.visibleFor(observedAt, 100L)) {
-                platform.revealKeyboard()
-                revealed = true
+                revealed = platform.tryRevealKeyboard()
             }
-            if (stable) {
+            if (stable && revealed) {
                 platform.log("IME 交接完成: target=$host elapsed=${observedAt - attempt.startedAt}ms")
                 return
             }

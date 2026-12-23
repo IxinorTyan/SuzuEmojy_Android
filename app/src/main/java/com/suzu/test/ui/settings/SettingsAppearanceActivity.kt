@@ -260,6 +260,12 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             keyboardPreview?.refresh()
         }
 
+        binding.switchSwipeExpansion.isChecked = KeyboardConfig.isSwipeExpansionEnabled(this)
+        binding.switchSwipeExpansion.setOnCheckedChangeListener { _, enabled ->
+            KeyboardConfig.setSwipeExpansionEnabled(this, enabled)
+            TestImageIME.instance?.applyKeyboardConfigLayout()
+        }
+
         val currentHeight = KeyboardConfig.getGridHeightDp(this)
         binding.sbKeyboardHeight.progress = currentHeight - KeyboardConfig.MIN_GRID_HEIGHT_DP
         binding.tvHeightValue.text = "$currentHeight dp"
