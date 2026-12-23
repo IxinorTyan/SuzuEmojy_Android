@@ -11,10 +11,13 @@ import android.provider.Settings
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.animation.DecelerateInterpolator
+import android.view.animation.PathInterpolator
 import android.view.View
 import android.view.KeyEvent
 import android.view.inputmethod.EditorInfo
 import android.widget.FrameLayout
+import androidx.core.animation.doOnCancel
+import androidx.core.animation.doOnEnd
 import com.suzu.test.BuildConfig
 import com.suzu.test.R
 import com.suzu.test.accessibility.TestAccessibilityService
@@ -133,6 +136,37 @@ class TestImageIME : InputMethodService() {
     private var baseGridHeight = 0
     private var extraHeight = 0
     private var expansion: ValueAnimator? = null
+    private val retractCurve = PathInterpolator(0.24f, 0.08f, 0.18f, 1f)
+
+    private fun setExtraHeight(height: Int) {
+        if (extraHeight == height) return
+        extraHeight = height
+        binding?.flGridContainer?.requestLayout()
+    }
+
+    private fun animateHeight(target: Int, commit: Boolean, onSettled: (() -> Unit)? = null) {
+        expansion?.cancel()
+        if (extraHeight == target) {
+            onSettled?.invoke()
+            return
+        }
+        expansion = ValueAnimator.ofInt(extraHeight, target).apply {
+            val retract = commit && target == 0
+            duration = when {
+                !commit -> 150L
+                retract -> 260L
+                else -> 280L
+            }
+            interpolator = if (retract) retractCurve else DecelerateInterpolator()
+            addUpdateListener { setExtraHeight(it.animatedValue as Int) }
+            if (onSettled != null) {
+                // A cancelled animator also dispatches onEnd. Don't switch after the editor leaves.
+                doOnCancel { it.removeAllListeners() }
+                doOnEnd { onSettled() }
+            }
+            start()
+        }
+    }
 
     override fun onComputeInsets(outInsets: Insets) {
         super.onComputeInsets(outInsets)
@@ -178,12 +212,6 @@ class TestImageIME : InputMethodService() {
                 setExtraHeight((travel + dyUnconsumed).coerceAtLeast(0))
             }
 
-            private fun setExtraHeight(height: Int) {
-                if (extraHeight == height) return
-                extraHeight = height
-                grid.requestLayout()
-            }
-
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 touchY = event.y.toInt()
                 when (event.actionMasked) {
@@ -205,14 +233,7 @@ class TestImageIME : InputMethodService() {
                         val commit = event.actionMasked == MotionEvent.ACTION_UP &&
                             distance >= minOf(threshold, travel)
                         val target = if (closing != commit) travel else 0
-                        if (extraHeight != target) {
-                            expansion = ValueAnimator.ofInt(extraHeight, target).apply {
-                                duration = if (commit) 280L else 150L
-                                interpolator = DecelerateInterpolator()
-                                addUpdateListener { setExtraHeight(it.animatedValue as Int) }
-                                start()
-                            }
-                        }
+                        animateHeight(target, commit)
                         travel = 0
                     }
                 }
@@ -680,7 +701,9 @@ class TestImageIME : InputMethodService() {
 
     fun exitAndRestoreIme() {
         TestLog.i(MODULE, ">>> 触发 [退出] 恢复原输入法")
-        restorePreviousKeyboard("退出按钮", ensureShown = true)
+        animateHeight(0, commit = true) {
+            restorePreviousKeyboard("退出按钮", ensureShown = true)
+        }
     }
 
     override fun onDestroy() {
