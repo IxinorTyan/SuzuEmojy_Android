@@ -252,10 +252,9 @@ class TestImageIME : InputMethodService() {
                 grid.layoutParams.height = (baseGridHeight + extraHeight)
                     .coerceIn(baseGridHeight, maxOf(baseGridHeight, available))
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-                val full = if (viewBinding.btnTabDropdown.visibility == View.VISIBLE)
-                    viewBinding.svImeTabDropdown.layoutParams.height.coerceAtLeast(0) else 0
-                val base = measuredHeight - grid.measuredHeight + baseGridHeight - drawer
-                setMeasuredDimension(measuredWidth, resolveSize(maxOf(maxPanelHeight, base + full), heightMeasureSpec))
+                // SoftInputWindow clamps ongoing drags to its bounds. Keep the transparent
+                // host tall enough to follow the finger; onComputeInsets limits new touches.
+                setMeasuredDimension(measuredWidth, MeasureSpec.getSize(heightMeasureSpec))
             }
         }
         inputHost = host
