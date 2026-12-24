@@ -15,8 +15,8 @@ android {
         applicationId = "com.tencent.qqpinyin.suzu"
         minSdk = 26
         targetSdk = 34
-        versionCode = 100041
-        versionName = "1.8.8"
+        versionCode = 100042
+        versionName = "1.9.0"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "FILE_PROVIDER_AUTHORITY", "\"com.tencent.qqpinyin.suzu.provider\"")
@@ -107,7 +107,7 @@ android {
 
 androidComponents {
     onVariants(selector().withBuildType("wechatExperiment")) { variant ->
-        variant.outputs.forEach { it.versionCode.set(100041) }
+        variant.outputs.forEach { it.versionCode.set(100042) }
         if (wechatPackageIdentityTest) {
             variant.applicationId.set("com.tencent.wetype")
         }
