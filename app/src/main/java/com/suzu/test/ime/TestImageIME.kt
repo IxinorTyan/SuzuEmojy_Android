@@ -186,13 +186,17 @@ class TestImageIME : InputMethodService() {
         // frame can move the entire grid while the compositor catches up.
         val host = object : FrameLayout(this) {
             private val threshold = (32 * resources.displayMetrics.density).toInt()
-            private var startTop = 0
+            private var pullStartY = 0
             private var travel = 0
             private var closing = false
             private var touchY = 0
 
             override fun onStartNestedScroll(child: View, target: View, axes: Int): Boolean =
-                target.id == R.id.rvPageGrid && extraHeight > 0 && expansion?.isRunning != true
+                target.id == R.id.rvPageGrid && (travel > 0 || extraHeight > 0) && expansion?.isRunning != true
+
+            // Releasing mid-pull settles the panel, not the list. Past full height the grid can fling.
+            override fun onNestedPreFling(target: View, velocityX: Float, velocityY: Float): Boolean =
+                !closing && pullStartY - touchY in 1..travel
 
             override fun onNestedScroll(
                 target: View, dxConsumed: Int, dyConsumed: Int, dxUnconsumed: Int, dyUnconsumed: Int
@@ -201,36 +205,35 @@ class TestImageIME : InputMethodService() {
                 if (dyUnconsumed >= 0 || travel != 0) return
                 closing = true
                 travel = extraHeight
-                startTop = touchY + dyUnconsumed
+                pullStartY = touchY + dyUnconsumed
                 setExtraHeight((travel + dyUnconsumed).coerceAtLeast(0))
             }
 
             override fun dispatchTouchEvent(event: MotionEvent): Boolean {
                 touchY = event.y.toInt()
-                // Keep the grid's drag and fling in the coordinates it had on DOWN.
-                // Otherwise the rising panel cancels out the finger's upward motion.
-                val offsetY = if (travel > 0 && !closing) (root.top - startTop).toFloat() else 0f
+                val headerBottom = root.top + viewBinding.llTabHeaderBar.bottom
+                val pull = (pullStartY - touchY).coerceIn(0, travel)
+                // The panel consumes the drag from the header's lower edge until fully open.
+                // Only compensate for layout still pending, so the grid doesn't scroll twice.
+                val offsetY = if (travel > 0 && !closing) (headerBottom - pullStartY + pull).toFloat() else 0f
                 when (event.actionMasked) {
                     MotionEvent.ACTION_DOWN -> {
                         closing = false
-                        // Measure overshoot from the original edge, not the moving header.
-                        startTop = root.top
-                        val y = event.y - startTop
+                        pullStartY = headerBottom
+                        val y = event.y - root.top
                         travel = if (swipeExpansionEnabled && !isFullscreenMode && extraHeight == 0 &&
                             expansion?.isRunning != true && y >= grid.top && y < grid.bottom
-                        ) minOf(startTop, maxPanelHeight - root.height) else 0
+                        ) minOf(root.top, maxPanelHeight - root.height).coerceAtLeast(0) else 0
                     }
                     MotionEvent.ACTION_MOVE -> if (travel > 0) {
-                        val initial = if (closing) travel else 0
-                        setExtraHeight((initial + startTop - touchY).coerceIn(0, travel))
+                        setExtraHeight(if (closing) (travel + pullStartY - touchY).coerceIn(0, travel) else pull)
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> if (travel > 0) {
-                        val distance = if (closing) event.y - startTop else startTop - event.y
+                        val distance = if (closing) event.y - pullStartY else pullStartY - event.y
                         val commit = event.actionMasked == MotionEvent.ACTION_UP &&
                             distance >= minOf(threshold, travel)
                         val target = if (closing != commit) travel else 0
                         animateHeight(target, commit)
-                        travel = 0
                     }
                 }
                 event.offsetLocation(0f, offsetY)
@@ -238,6 +241,9 @@ class TestImageIME : InputMethodService() {
                     return super.dispatchTouchEvent(event)
                 } finally {
                     event.offsetLocation(0f, -offsetY)
+                    if (event.actionMasked == MotionEvent.ACTION_UP || event.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        travel = 0
+                    }
                 }
             }
 
