@@ -1,5 +1,43 @@
 # APK 默认打包配置与瘦身记录
 
+## 1.9.0（100042）
+
+使用 `./build-release.ps1 -NoOpen` 对比两份已经过 Zopfli 压缩、对齐和签名的 ARM64 正式包。
+
+| 项目（APK 内字节） | 优化前 | 优化后 |
+| --- | ---: | ---: |
+| resources.arsc | 1,057,052 | 375,904 |
+| res/ | 585,515 | 369,086 |
+| libsuzu_resize.so | 1,062,960 | 737,055 |
+| 整包（含其他文件、ZIP 结构及签名） | 13,138,286 | 11,873,613 |
+
+减少 1,264,673 字节（9.63%）。两个 APK 的签名证书相同，DEX、Manifest 和其余 10 个原生库的解压内容逐字节相同。
+
+- 在 AGP 8.2.2 中启用精确资源裁剪。应用文案默认中文，依赖库保留默认、简繁中文和英文资源，其他语言的控件文案回退到默认值。增加语言支持时同步更新 `app/build.gradle.kts` 的 `resourceConfigurations`。
+- 最低版本 Android 8.0 已支持自适应图标，移除旧版普通和圆形 PNG，保留两套自适应入口。五档前景图转为无损 WebP，已对比 APK 内的 RGBA 像素。
+- 沿用[共用缩放核心和 Cargo.lock](https://github.com/IxinorTyan/SuzuEmojy/tree/54706961756ebe5aece38325347e0eb95dc98548/native/resize)，只调整 Android 编译参数。保留异常展开和 16 KiB 段对齐。
+
+日常构建直接使用仓库中的库。更新缩放核心时，在 Android 仓库根目录运行以下 PowerShell（同级放置 SuzuEmojy 仓库，Rust 1.99.1 GNU 工具链已安装两个 Android 目标，`ANDROID_NDK_HOME` 指向 NDK r27c）：
+
+```powershell
+$out = Join-Path $env:TEMP 'suzu-resize-android'
+$bin = Join-Path $env:ANDROID_NDK_HOME 'toolchains/llvm/prebuilt/windows-x86_64/bin'
+$env:CARGO_PROFILE_RELEASE_LTO = 'fat'
+$env:CARGO_PROFILE_RELEASE_OPT_LEVEL = 's'
+foreach ($arch in 'aarch64','x86_64') {
+    $triple = "$arch-linux-android"
+    $dest = if ($arch -eq 'aarch64') { 'resize/jniLibs/arm64-v8a' } else { 'resizeTest/jniLibs/x86_64' }
+    Set-Item "Env:CARGO_TARGET_$($arch.ToUpperInvariant())_LINUX_ANDROID_LINKER" "$bin/${triple}26-clang.cmd"
+    cargo +1.99.1-x86_64-pc-windows-gnu rustc --manifest-path ../SuzuEmojy/native/resize/Cargo.toml --locked --release --target-dir $out --target $triple -- -C link-arg=-Wl,-z,max-page-size=16384 -C link-arg=-Wl,--icf=safe -C link-arg=-Wl,--pack-dyn-relocs=android
+    if ($LASTEXITCODE) { throw "$triple build failed" }
+    Copy-Item "$out/$triple/release/libsuzu_resize.so" "app/src/$dest/"
+}
+```
+
+验证：306 项 Release 单元测试通过；x86_64 模拟器的隔离包通过 3 项 `EdgeAuditTest`，其中 9 组缩放样本与 Windows 预期结果一致。另用开启裁剪的模拟器 Release 测试包检查首页、工具箱、调整图片尺寸、键盘设置和关于页。未在 ARM64 真机上回归。
+
+---
+
 2026-09-18，以当时工作区代码重新构建基线，保留原有功能、依赖和源码。
 
 ## 改动

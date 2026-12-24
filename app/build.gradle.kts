@@ -17,6 +17,8 @@ android {
         targetSdk = 34
         versionCode = 100042
         versionName = "1.9.0"
+        // App strings are Chinese by default. Limit translations bundled by dependencies.
+        resourceConfigurations += listOf("zh", "zh-rCN", "zh-rTW", "zh-rHK", "en", "en-rAU", "en-rCA", "en-rGB", "en-rIN")
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         buildConfigField("String", "FILE_PROVIDER_AUTHORITY", "\"com.tencent.qqpinyin.suzu.provider\"")
