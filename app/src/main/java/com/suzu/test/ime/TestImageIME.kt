@@ -712,9 +712,9 @@ class TestImageIME : InputMethodService() {
 
     fun exitAndRestoreIme() {
         TestLog.i(MODULE, ">>> 触发 [退出] 恢复原输入法")
-        animateHeight(0, commit = true) {
-            restorePreviousKeyboard("退出按钮", ensureShown = true)
-        }
+        fun restore() { restorePreviousKeyboard("退出按钮", ensureShown = true) }
+        if (KeyboardConfig.isSwitchFadeEnabled(this)) animateHeight(0, commit = true, ::restore)
+        else restore()
     }
 
     override fun onDestroy() {

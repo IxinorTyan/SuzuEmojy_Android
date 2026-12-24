@@ -47,7 +47,6 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
 
     // Record only our own view tree. No screen capture or third-party keyboard content.
     private inner class Surface : FrameLayout(service) {
-        val fadeEnabled = KeyboardConfig.isSwitchFadeEnabled(service)
         private val baseColor = KeyboardTheme.current(service).gridBg
 
         init {
@@ -116,6 +115,8 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (entering && height > bottom && height < bounds.height()) {
             KeyboardConfig.rememberOriginalHeight(service, height - bottom)
         }
+        // Native switching still needs the original height, but no overlay or frame waits.
+        if (!KeyboardConfig.isSwitchFadeEnabled(service)) return
         // Only the incoming handoff estimates height from another IME's window.
         // On return the measured Suzu panel can legitimately be taller than half the screen.
         if (height <= 0 || (entering && height > bounds.height() / 2)) return
@@ -167,7 +168,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (entering) {
             withTimeoutOrNull(320L) { firstPage.await() }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
-            if (view.fadeEnabled) view.enter() else view.alpha = 1f
+            view.enter()
         }
         val drawn = CompletableDeferred<Unit>()
         view.afterFrame { drawn.complete(Unit) }
@@ -213,12 +214,8 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             TestImageIME.instance?.sendFromHandoff(item, target.packageName)
         }
         if (returning) {
-            if (view.fadeEnabled) {
-                view.animate().alpha(0f).setInterpolator(fadeCurve).setDuration(140L)
-                    .withEndAction { if (overlay === view) hide() }.start()
-            } else {
-                hide()
-            }
+            view.animate().alpha(0f).setInterpolator(fadeCurve).setDuration(140L)
+                .withEndAction { if (overlay === view) hide() }.start()
         } else {
             // The system may still be translating the new IME surface after its
             // first commit. Keep only the non-touchable snapshot until it settles.
