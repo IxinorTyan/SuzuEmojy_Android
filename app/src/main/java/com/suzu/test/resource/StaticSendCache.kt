@@ -8,7 +8,7 @@ import java.io.File
 /** Shared by library sharing and IME sends. The name binds source path and actual bytes. */
 internal object StaticSendCache {
     // Unlike one-shot send files, reusable conversions survive the ten-minute
-    // send/ cleanup. The existing manual cache cleaner still removes this folder.
+    // send/ cleanup and remain available for exact reimport matching.
     fun directory(context: Context): File = File(context.cacheDir, "send/gif_output")
 
     fun path(source: File, sourceMd5: String, directory: File): File {

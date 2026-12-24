@@ -3,6 +3,7 @@ package com.suzu.test
 import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -14,6 +15,8 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.sender.ImageSender
+import com.suzu.test.resource.ImportIdentityIndex
+import com.suzu.test.resource.similar.SimilarityScanner
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.StaticSendCache
 import com.suzu.test.resource.clean.ResourceCleaner
@@ -196,6 +199,65 @@ class SendRoundtripTest {
         CacheCleanManager.cleanExpired(context)
         assertTrue(file.exists())
         assertEquals(row.id, importer.import(sent).resourceId)
+    }
+
+    @Test fun temporaryCleanupRespectsActiveFilesAndUnrelatedDirectories() = runBlocking {
+        fun fixture(path: String, old: Boolean = true) = File(context.cacheDir, path).apply {
+            parentFile!!.mkdirs()
+            writeText("1234")
+            if (old) assertTrue(setLastModified(System.currentTimeMillis() - 172800000L))
+        }
+        val expired = listOf("send", "send/overlay-work", "send/overlay-attempts", "send/wechat-probe")
+            .map { fixture("$it/send_image.png") }
+        val abandoned = listOf("import_tmp_1.zip", "suzu-lan-123.zip", "picker_results/a.txt",
+            "import_previews/a.png").map { fixture(it) }
+        val keep = listOf(fixture("send/other/a.png"), fixture("send/send_active.gif", false),
+            fixture("import_tmp_2.zip", false), fixture("import_previews/b.png", false), fixture("unrelated.zip"))
+        val result = CacheCleanManager.cleanExpired(context)
+        assertEquals(16L, result.freedBytes)
+        assertTrue(expired.none { it.exists() })
+        CacheCleanManager.cleanAbandonedImports(context)
+        assertTrue(abandoned.none { it.exists() })
+        assertTrue(keep.all { it.exists() })
+    }
+
+    @Test fun startupPrunesDeletedResourcesButPreservesOldSendMatches() = runBlocking {
+        val row = legacy(png("gradient"))
+        val deleted = legacy(png("alpha"))
+        val live = share(row)
+        val orphan = share(deleted)
+        val oldShare = live.copyTo(File(context.cacheDir, "send/share_${row.fileMd5}.gif"))
+        val partial = File.createTempFile(".static-send-", ".part", send)
+        val recent = live.copyTo(File(send, "static_v1_${"f".repeat(32)}.gif"))
+        for (file in listOf(live, orphan, oldShare, partial)) {
+            assertTrue(file.setLastModified(System.currentTimeMillis() - 172800000L))
+        }
+        assertEquals(2, SimilarityScanner.scan(context, listOf(row, deleted)) { }.items.size)
+        db.resourceDao().deleteById(deleted.id)
+        File(images, deleted.filename).delete()
+        CacheCleanManager.cleanExpired(context)
+        ImportIdentityIndex(context, images).use { index ->
+            CacheCleanManager.maintainLibrary(context, index, db.resourceDao())
+            index.discoverSends(context.cacheDir, db.resourceDao(), pruneMissing = true)
+        }
+        assertFalse(orphan.exists())
+        assertFalse(partial.exists())
+        assertTrue(recent.exists() && live.exists() && oldShare.exists())
+        SQLiteDatabase.openDatabase(File(context.cacheDir, "similarity-v1.db").path, null,
+            SQLiteDatabase.OPEN_READONLY).use { sql ->
+            sql.rawQuery("SELECT resource_id FROM fingerprints", null).use {
+                assertEquals(1, it.count)
+                assertTrue(it.moveToFirst())
+                assertEquals(row.id, it.getLong(0))
+            }
+        }
+        assertTrue(recent.setLastModified(System.currentTimeMillis() - 172800000L))
+        val fresh = File(context.cacheDir, "send/send_active.png").apply { writeText("active") }
+        CacheCleanManager.cleanAll(context, db.resourceDao())
+        assertFalse(recent.exists())
+        assertTrue(fresh.exists())
+        assertTrue(live.exists() && oldShare.exists())
+        assertEquals(row.id, importer.import(live.readBytes()).resourceId)
     }
 
     @Test fun legacyHashFixturesAreUnchanged() {

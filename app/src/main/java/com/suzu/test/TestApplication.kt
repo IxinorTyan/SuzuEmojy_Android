@@ -5,6 +5,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Process
+import android.os.SystemClock
 import com.bumptech.glide.Glide
 import com.suzu.test.accessibility.AccessibilityStateMonitor
 import com.suzu.test.db.SuzuDatabase
@@ -29,6 +30,15 @@ class TestApplication : Application() {
     }
 
     private val maintenanceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var nextSendCleanup = 0L
+
+    // Both entry points run on the main thread. Keep IO independent of the activity/IME lifetime.
+    fun cleanExpiredSendsIfDue() {
+        val now = SystemClock.elapsedRealtime()
+        if (now < nextSendCleanup) return
+        nextSendCleanup = now + 10 * 60 * 1000L
+        maintenanceScope.launch { CacheCleanManager.cleanExpired(this@TestApplication) }
+    }
 
     override fun onCreate() {
         super.onCreate()
@@ -39,16 +49,15 @@ class TestApplication : Application() {
 
         // 回收上次进程异常结束后遗留的资源包导入暂存文件。
         maintenanceScope.launch {
-            CacheCleanManager.cleanImportPreviewFiles(this@TestApplication)
-            CacheCleanManager.cleanImportTempZipFiles(this@TestApplication)
+            CacheCleanManager.cleanAbandonedImports(this@TestApplication)
         }
         maintenanceScope.launch {
             try {
                 LibraryRefurbish(filesDir).run(SuzuDatabase.getInstance(this@TestApplication))
                 ImportIdentityIndex(this@TestApplication, File(filesDir, "resources")).use { index ->
                     val dao = SuzuDatabase.getInstance(this@TestApplication).resourceDao()
-                    index.warmGifs(dao)
-                    index.discoverSends(cacheDir, dao)
+                    CacheCleanManager.maintainLibrary(this@TestApplication, index, dao)
+                    index.discoverSends(cacheDir, dao, pruneMissing = true)
                 }
             } catch (error: CancellationException) {
                 throw error

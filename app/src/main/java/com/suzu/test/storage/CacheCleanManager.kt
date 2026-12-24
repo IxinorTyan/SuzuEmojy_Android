@@ -3,17 +3,28 @@ package com.suzu.test.storage
 import android.content.Context
 import android.net.Uri
 import com.bumptech.glide.Glide
+import com.suzu.test.db.SuzuDatabase
+import com.suzu.test.db.dao.ResourceDao
+import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.log.TestLog
+import com.suzu.test.resource.ImportIdentityIndex
+import com.suzu.test.resource.StaticSendCache
+import com.suzu.test.resource.similar.SimilarityScanner
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.file.Files
 import java.text.DecimalFormat
 
 object CacheCleanManager {
 
     private const val MODULE = "CacheCleanManager"
     private const val DEFAULT_MAX_AGE_MS = 10 * 60 * 1000L // 10 分钟
+
+    private const val DAY_MS = 24 * 60 * 60 * 1000L
+    private val legacySend = Regex("""share_[0-9a-f]{32}\.gif""")
+    private val conversion = Regex("""static_v1_[0-9a-f]{32}\.gif|\.static-send-[0-9]+\.part""")
 
     data class CleanResult(
         val freedBytes: Long,      // 释放字节数
@@ -34,7 +45,7 @@ object CacheCleanManager {
     }
 
     private fun calculateDirectorySize(dir: File?): Long {
-        if (dir == null || !dir.exists()) return 0L
+        if (dir == null || !dir.exists() || Files.isSymbolicLink(dir.toPath())) return 0L
         if (dir.isFile) return dir.length()
         var size = 0L
         val children = dir.listFiles() ?: return 0L
@@ -44,51 +55,77 @@ object CacheCleanManager {
         return size
     }
 
-    /**
-     * 仅清理 send/ 目录中超过 maxAgeMs 的过期文件。
-     * freedBytes 为被删除文件的 length() 累加之和，避免全量扫 Glide 目录。
-     */
-    suspend fun cleanExpired(context: Context, maxAgeMs: Long = DEFAULT_MAX_AGE_MS): CleanResult = withContext(Dispatchers.IO) {
-        val sendDir = File(context.cacheDir, "send")
-        if (!sendDir.exists() || !sendDir.isDirectory) {
-            return@withContext CleanResult(0L, 0, 0)
-        }
+    private fun files(dir: File): List<File> {
+        if (Files.isSymbolicLink(dir.toPath())) return emptyList()
+        return dir.listFiles()?.filter { it.isFile && !Files.isSymbolicLink(it.toPath()) }.orEmpty()
+    }
 
-        val now = System.currentTimeMillis()
+    suspend fun cleanExpired(context: Context, maxAgeMs: Long = DEFAULT_MAX_AGE_MS): CleanResult = withContext(Dispatchers.IO) {
+        val send = File(context.cacheDir, "send")
+        if (Files.isSymbolicLink(send.toPath())) return@withContext CleanResult(0, 0, 0)
+        val cutoff = System.currentTimeMillis() - maxAgeMs
+        val targets = files(send).filterNot { legacySend.matches(it.name) } +
+            listOf("overlay-work", "overlay-attempts", "wechat-probe").flatMap { files(File(send, it)) }
         var freed = 0L
         var deleted = 0
         var failed = 0
+        for (file in targets) {
+            if (file.lastModified() !in 1 until cutoff) continue
+            val len = file.length()
+            val removed = file.delete()
+            if (removed) {
+                deleted++
+                freed += len
+            } else if (file.exists()) failed++ else continue
+            val record = ImageSendDiagnostics.recordForFile(file.absolutePath)
+            ImageSendDiagnostics.recordCleanup(
+                eventId = record?.eventId,
+                uri = record?.uri?.takeIf { it.isNotBlank() }?.let(Uri::parse),
+                file = file,
+                reason = "缓存清理 cleanExpired（超过${maxAgeMs / 1000}秒）",
+                beforeExists = true,
+                beforeLength = len,
+                result = if (removed) "SUCCESS" else "FAILED"
+            )
+        }
+        TestLog.i(MODULE, "cleanExpired 完成: 删除 $deleted 个过期文件, 失败 $failed 个, 释放 ${formatSize(freed)}")
+        CleanResult(freed, deleted, failed)
+    }
 
-        val files = sendDir.listFiles() ?: emptyArray()
-        for (file in files) {
-            if (file.isFile) {
-                val age = now - file.lastModified()
-                if (age > maxAgeMs) {
-                    val beforeExists = file.exists()
-                    val len = file.length()
-                    val deletedNow = file.delete()
-                    if (deletedNow) {
-                        deleted++
-                        freed += len
-                    } else {
-                        failed++
-                    }
-                    val record = ImageSendDiagnostics.recordForFile(file.absolutePath)
-                    ImageSendDiagnostics.recordCleanup(
-                        eventId = record?.eventId,
-                        uri = record?.uri?.takeIf { it.isNotBlank() }?.let(Uri::parse),
-                        file = file,
-                        reason = "缓存清理 cleanExpired（超过${maxAgeMs / 1000}秒）",
-                        beforeExists = beforeExists,
-                        beforeLength = len,
-                        result = if (deletedNow) "SUCCESS" else "FAILED"
-                    )
-                }
+    // Only prune after the normal full-library warmup completes, never from a category scan.
+    internal suspend fun maintainLibrary(context: Context, index: ImportIdentityIndex, dao: ResourceDao, manual: Boolean = false) {
+        val cache = context.cacheDir
+        val send = File(cache, "send")
+        val output = StaticSendCache.directory(context)
+        val cutoff = System.currentTimeMillis() - DAY_MS
+        val old = if (Files.isSymbolicLink(send.toPath())) emptyList() else
+            files(output).filter { conversion.matches(it.name) } + files(send).filter { legacySend.matches(it.name) }
+        val candidates = old.filter { it.lastModified() in 1 until cutoff }.toMutableSet()
+        val liveIds = if (!manual && File(cache, "similarity-v1.db").isFile) HashSet<Long>() else null
+        val resources = File(context.filesDir, "resources")
+        fun keep(row: ResourceEntity) {
+            liveIds?.add(row.id)
+            if (candidates.isNotEmpty() && !row.isAnimated) {
+                candidates.remove(File(send, "share_${row.fileMd5}.gif"))
+                candidates.remove(StaticSendCache.path(File(resources, row.filename), row.fileMd5, output))
             }
         }
+        if (!manual) index.warmGifs(dao, ::keep)
+        else if (candidates.isNotEmpty()) index.forEachResource(dao) { keep(it) }
+        for (file in candidates) {
+            if (file.lastModified() in 1 until cutoff) file.delete()
+        }
+        if (liveIds != null) SimilarityScanner.pruneCache(context, liveIds)
+    }
 
-        TestLog.i(MODULE, "cleanExpired 完成: 删除了 $deleted 个过期文件, 失败 $failed 个, 释放 ${formatSize(freed)} (阈值: ${maxAgeMs / 1000}s)")
-        CleanResult(freed, deleted, failed)
+    // Startup only. A new import may already have started on another coroutine.
+    internal fun cleanAbandonedImports(context: Context) {
+        val cache = context.cacheDir
+        val cutoff = System.currentTimeMillis() - DAY_MS
+        val targets = files(cache).filter { it.extension == "zip" &&
+            (it.name.startsWith("import_tmp_") || it.name.startsWith("suzu-lan-")) } +
+            files(File(cache, "import_previews")) + files(File(cache, "picker_results"))
+        for (file in targets) if (file.lastModified() in 1 until cutoff) file.delete()
     }
 
     /**
@@ -122,14 +159,8 @@ object CacheCleanManager {
         CleanResult(freed, deleted, failed)
     }
 
-    /**
-     * 手动清理整个应用缓存。
-     *
-     * 手动清理的语义是尽可能清空 cacheDir，而不是沿用自动清理的过期时间阈值。
-     * 资源包导入产生的 ZIP、预览图片以及 send/、Glide 等缓存都会被处理。
-     * freedBytes 为清理前后 cacheDir 总量差。
-     */
-    suspend fun cleanAll(context: Context): CleanResult = withContext(Dispatchers.IO) {
+    // Clear managed caches through their owners; keep active transfers and reusable send identities.
+    suspend fun cleanAll(context: Context, dao: ResourceDao = SuzuDatabase.getInstance(context).resourceDao()): CleanResult = withContext(Dispatchers.IO) {
         val beforeSize = calculateDirectorySize(context.cacheDir)
 
         // Glide 的磁盘缓存由 Glide 自身管理，先使用其 API 清理。
@@ -139,19 +170,13 @@ object CacheCleanManager {
             TestLog.e(MODULE, "Glide clearDiskCache 异常: ${e.message}", e)
         }
 
-        // 手动清理不使用 maxAgeMs：cacheDir 下的所有文件都属于可删除缓存。
-        val counters = CacheDeleteCounters()
-        deleteCacheContents(context.cacheDir, counters)
-
+        SimilarityScanner.pruneCache(context, emptySet())
+        ImportIdentityIndex(context, File(context.filesDir, "resources")).use { index ->
+            maintainLibrary(context, index, dao, manual = true)
+        }
+        val result = cleanExpired(context)
         val afterSize = calculateDirectorySize(context.cacheDir)
-        val freed = (beforeSize - afterSize).coerceAtLeast(0L)
-
-        TestLog.i(
-            MODULE,
-            "cleanAll 完成: 删除 ${counters.deleted} 个缓存文件, 失败 ${counters.failed} 个, " +
-                "清理前 ${formatSize(beforeSize)}, 清理后 ${formatSize(afterSize)}, 释放 ${formatSize(freed)}"
-        )
-        CleanResult(freed, counters.deleted, counters.failed)
+        return@withContext result.copy(freedBytes = (beforeSize - afterSize).coerceAtLeast(0L))
     }
 
     /**
@@ -197,51 +222,6 @@ object CacheCleanManager {
             TestLog.i(MODULE, "清理 zip 导入预览: 删除 $deleted 个, 失败 $failed 个, 释放 ${formatSize(freed)}")
         }
         CleanResult(freed, deleted, failed)
-    }
-
-    private class CacheDeleteCounters(
-        var deleted: Int = 0,
-        var failed: Int = 0
-    )
-
-    private fun deleteCacheContents(dir: File, counters: CacheDeleteCounters) {
-        val children = dir.listFiles() ?: return
-        for (child in children) {
-            if (child.isDirectory) {
-                deleteCacheContents(child, counters)
-                if (child.exists() && !child.delete() && child.exists()) {
-                    TestLog.w(MODULE, "删除缓存目录失败: ${child.absolutePath}")
-                }
-                continue
-            }
-
-            val beforeExists = child.exists()
-            val beforeLength = child.length()
-            val record = if (child.parentFile?.name == "send") {
-                ImageSendDiagnostics.recordForFile(child.absolutePath)
-            } else {
-                null
-            }
-            val deletedNow = child.delete()
-
-            if (deletedNow) {
-                counters.deleted++
-            } else if (child.exists()) {
-                counters.failed++
-            }
-
-            if (record != null) {
-                ImageSendDiagnostics.recordCleanup(
-                    eventId = record.eventId,
-                    uri = record.uri.takeIf { it.isNotBlank() }?.let(Uri::parse),
-                    file = child,
-                    reason = "缓存清理 cleanAll（手动清空）",
-                    beforeExists = beforeExists,
-                    beforeLength = beforeLength,
-                    result = if (deletedNow) "SUCCESS" else "FAILED"
-                )
-            }
-        }
     }
 
     fun formatSize(bytes: Long): String {

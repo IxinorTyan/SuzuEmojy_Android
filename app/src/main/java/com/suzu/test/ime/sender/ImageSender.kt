@@ -563,6 +563,7 @@ class ImageSender(private val context: Context) {
             }
             val cachedGifFile = File(sendDir, "png2gif_v2_${deterministicKey}.gif")
             if (PngToGifConverter.isValidGif(cachedGifFile)) {
+                cachedGifFile.setLastModified(System.currentTimeMillis())
                 actualFile = cachedGifFile
             } else {
                 if (cachedGifFile.exists()) cachedGifFile.delete()
@@ -590,7 +591,7 @@ class ImageSender(private val context: Context) {
             finalFile = actualFile
             isCachedGif = true
             // Library conversion caches also prove exact send/reimport matches.
-            // Keep them until the user clears the reusable conversion cache.
+            // The library maintenance pass removes conversions with no remaining source.
             deleteFileOnCleanup = item !is ImageItem.SuzuResource
         } else if (item is ImageItem.SuzuResource) {
             // 资源库文件已经位于 filesDir/resources/，直接通过 FileProvider 授权读取，

@@ -3,10 +3,12 @@ package com.suzu.test.resource.similar
 import android.content.ContentValues
 import android.content.Context
 import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteException
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.suzu.test.db.entity.ResourceEntity
+import com.suzu.test.log.TestLog
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import java.io.File
@@ -37,6 +39,36 @@ private class FingerprintCache(context: Context) : SQLiteOpenHelper(
 }
 
 object SimilarityScanner {
+    internal fun pruneCache(context: Context, liveIds: Set<Long>) {
+        val file = File(context.cacheDir, "similarity-v1.db")
+        if (!file.isFile || java.nio.file.Files.isSymbolicLink(file.toPath())) return
+        try {
+            FingerprintCache(context).use { cache ->
+                val db = cache.writableDatabase
+                if (liveIds.isEmpty()) {
+                    if (db.delete("fingerprints", null, null) > 0) db.execSQL("VACUUM")
+                    return
+                }
+                val stale = mutableListOf<Long>()
+                val total = db.rawQuery("SELECT resource_id FROM fingerprints", null).use { cursor ->
+                    while (cursor.moveToNext()) {
+                        val id = cursor.getLong(0)
+                        if (id !in liveIds) stale.add(id)
+                    }
+                    cursor.count
+                }
+                for (batch in stale.chunked(500)) {
+                    db.delete("fingerprints", "resource_id IN (${batch.joinToString()})", null)
+                }
+                if (stale.size >= 100 && stale.size >= total / 2) {
+                    db.execSQL("VACUUM")
+                }
+            }
+        } catch (error: SQLiteException) {
+            TestLog.w("SimilarityScanner", "相似图缓存清理失败: ${error.message}")
+        }
+    }
+
     suspend fun scan(context: Context, resources: List<ResourceEntity>, progress: (Int) -> Unit): SimilarityScan {
         val items = mutableListOf<HashedResource>()
         var failed = 0

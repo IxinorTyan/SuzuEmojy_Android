@@ -88,13 +88,28 @@ internal class ImportIdentityIndex(context: Context, private val resources: File
     }
 
     /** Only legacy or externally replaced caches need discovery; new sends record their relation at creation. */
-    suspend fun discoverSends(cache: File, dao: ResourceDao) {
+    suspend fun discoverSends(cache: File, dao: ResourceDao, pruneMissing: Boolean = false) {
         val files = listOf(File(cache, "send/gif_output"), File(cache, "send"))
             .flatMap { it.listFiles()?.toList().orEmpty() }
             .filter { it.isFile && it.name.matches(Regex("(?:static_v1_|share_)[0-9a-f]{32}\\.gif")) }
         val known = readableDatabase.query("send_discovery", arrayOf("gif_path", "revision"), null, null, null, null, null)
             .use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
-        val unknown = files.associate { it.canonicalPath to revision(it) }.filter { (path, stamp) -> known[path] != stamp }
+        val current = files.associate { it.canonicalPath to revision(it) }
+        if (pruneMissing) {
+            val missing = known.keys.filter { it !in current && !File(it).exists() }
+            if (missing.isNotEmpty()) {
+                val db = writableDatabase
+                db.beginTransactionNonExclusive()
+                try {
+                    for (path in missing) {
+                        db.delete("sends", "gif_path=?", arrayOf(path))
+                        db.delete("send_discovery", "gif_path=?", arrayOf(path))
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+        }
+        val unknown = current.filter { (path, stamp) -> known[path] != stamp }
         if (unknown.isEmpty()) return
         forEachResource(dao) { row ->
             if (!row.isAnimated) {
@@ -109,10 +124,11 @@ internal class ImportIdentityIndex(context: Context, private val resources: File
         for ((path, stamp) in unknown) if (revision(File(path)) == stamp) recordDiscovery(path, stamp)
     }
 
-    suspend fun warmGifs(dao: ResourceDao) {
+    suspend fun warmGifs(dao: ResourceDao, visit: (ResourceEntity) -> Unit = {}) {
         val known = readableDatabase.query("gifs", arrayOf("filename", "revision"), null, null, null, null, null)
             .use { cursor -> buildMap { while (cursor.moveToNext()) put(cursor.getString(0), cursor.getString(1)) } }
         forEachResource(dao) { row ->
+            visit(row)
             if (row.format.equals("gif", true)) {
                 val file = File(resources, row.filename)
                 val stamp = revision(file)
@@ -145,7 +161,7 @@ internal class ImportIdentityIndex(context: Context, private val resources: File
         return null
     }
 
-    private suspend fun forEachResource(dao: ResourceDao, action: suspend (ResourceEntity) -> Unit) {
+    internal suspend fun forEachResource(dao: ResourceDao, action: suspend (ResourceEntity) -> Unit) {
         var last = 0L
         while (true) {
             currentCoroutineContext().ensureActive()
