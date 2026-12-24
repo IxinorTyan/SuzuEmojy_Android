@@ -607,7 +607,7 @@
                     <Space android:layout_width="8dp" android:layout_height="1dp" />
 
                     <com.google.android.material.card.MaterialCardView
-                        android:id="@+id/cardSimilarity"
+                        android:id="@+id/cardToolbox"
                         style="@style/Widget.Suzu.Card"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
@@ -626,7 +626,7 @@
                             <ImageView
                                 android:layout_width="24dp"
                                 android:layout_height="24dp"
-                                android:src="@drawable/ic_similar_images"
+                                android:src="@drawable/ic_toolbox"
                                 app:tint="@color/ui_accent"
                                 android:importantForAccessibility="no" />
 
@@ -634,7 +634,7 @@
                                 android:layout_width="match_parent"
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="9dp"
-                                android:text="相似图片清理"
+                                android:text="工具箱"
                                 android:textSize="13sp"
                                 android:fontFamily="sans-serif-medium"
                                 android:textColor="@color/ui_ink" />

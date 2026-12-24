@@ -18,7 +18,8 @@ class LibraryAdapter(
     private val resourcesDir: File,
     private val onItemClick: (ResourceEntity) -> Unit = {},
     private val onItemSelectToggle: (ResourceEntity) -> Unit = {},
-    private val onItemLongClick: (ResourceEntity) -> Unit
+    private val showDimensions: Boolean = false,
+    private val onItemLongClick: ((ResourceEntity) -> Unit)? = null
 ) : ListAdapter<ResourceEntity, LibraryAdapter.LibraryViewHolder>(ResourceDiffCallback()) {
 
     companion object {
@@ -76,7 +77,10 @@ class LibraryAdapter(
                 .into(binding.ivThumbnail)
 
             val isGif = item.format.equals("gif", ignoreCase = true)
-            binding.tvBadge.visibility = if (isGif) View.VISIBLE else View.GONE
+            binding.tvBadge.visibility = if (isGif || showDimensions) View.VISIBLE else View.GONE
+            if (showDimensions) {
+                binding.tvBadge.text = "${item.width} × ${item.height}" + if (isGif) " · GIF" else ""
+            }
 
             bindSelection(item)
 
@@ -88,8 +92,8 @@ class LibraryAdapter(
                 }
             }
 
-            itemView.setOnLongClickListener {
-                onItemLongClick(item)
+            if (onItemLongClick != null) itemView.setOnLongClickListener {
+                onItemLongClick.invoke(item)
                 true
             }
         }

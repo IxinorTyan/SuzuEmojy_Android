@@ -109,6 +109,12 @@
             android:exported="false"
             android:label="选择图片" />
 
+        <activity android:name=".ui.tools.ToolboxActivity"
+            android:theme="@style/Theme.SuzuApp" android:exported="false" android:label="工具箱" />
+        <activity android:name=".ui.tools.ResizeActivity"
+            android:theme="@style/Theme.SuzuApp" android:exported="false" android:label="调整图片尺寸"
+            android:windowSoftInputMode="adjustResize" />
+
         <!-- 资源库浏览界面 -->
         <activity
             android:name=".ui.similar.SimilarityActivity"

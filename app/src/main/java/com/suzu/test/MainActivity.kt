@@ -24,6 +24,7 @@ import com.suzu.test.ui.exchange.ExchangeActivity
 import com.suzu.test.ui.library.LibraryActivity
 import com.suzu.test.ui.library.ResourceDetailActivity
 import com.suzu.test.ui.settings.SettingsActivity
+import com.suzu.test.ui.tools.ToolboxActivity
 import com.suzu.test.util.PermissionChecker
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
@@ -108,8 +109,8 @@ class MainActivity : AppCompatActivity() {
             startActivity(Intent(this, LibraryActivity::class.java))
         }
 
-        binding.cardSimilarity.setOnClickListener {
-            startActivity(Intent(this, com.suzu.test.ui.similar.SimilarityActivity::class.java))
+        binding.cardToolbox.setOnClickListener {
+            startActivity(Intent(this, ToolboxActivity::class.java))
         }
         binding.cardExchange.setOnClickListener {
             startActivity(Intent(this, ExchangeActivity::class.java))

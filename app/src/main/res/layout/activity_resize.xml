@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:background="@color/ui_canvas"
+    android:paddingHorizontal="@dimen/ui_gutter">
+
+    <com.suzu.test.ui.components.SuzuPageHeader android:id="@+id/header"
+        android:layout_width="match_parent" android:layout_height="wrap_content" app:pageTitle="调整图片尺寸" />
+
+    <com.google.android.material.card.MaterialCardView style="@style/Widget.Suzu.Card"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="vertical" android:paddingHorizontal="12dp" android:paddingBottom="12dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical">
+                <Spinner android:id="@+id/spinnerScope" android:contentDescription="分组"
+                    android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                    android:layout_marginStart="-10dp" android:saveEnabled="false" />
+                <Button android:id="@+id/btnReset" style="@style/Widget.MaterialComponents.Button.TextButton"
+                    android:layout_width="wrap_content" android:layout_height="48dp" android:minWidth="0dp"
+                    android:textColor="@color/ui_accent" android:text="重置" />
+            </LinearLayout>
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:text="最长边" android:layout_marginEnd="12dp" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+                <EditText android:id="@+id/minSide" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="44dp" android:gravity="center" android:inputType="number"
+                    android:hint="最小" android:imeOptions="actionNext" android:selectAllOnFocus="true"
+                    android:background="@drawable/bg_rounded_input_field" android:textSize="15sp"
+                    android:textColor="@color/ui_ink" android:textColorHint="@color/ui_subtle" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginHorizontal="8dp" android:text="–" android:textColor="@color/ui_muted" />
+                <EditText android:id="@+id/maxSide" android:layout_width="0dp" android:layout_weight="1"
+                    android:layout_height="44dp" android:gravity="center" android:inputType="number"
+                    android:hint="最大" android:imeOptions="actionDone" android:selectAllOnFocus="true"
+                    android:background="@drawable/bg_rounded_input_field" android:textSize="15sp"
+                    android:textColor="@color/ui_ink" android:textColorHint="@color/ui_subtle" />
+                <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp" android:text="px" android:textColor="@color/ui_muted" />
+            </LinearLayout>
+        </LinearLayout>
+    </com.google.android.material.card.MaterialCardView>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical">
+        <TextView android:id="@+id/status" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Suzu.Secondary" />
+        <Button android:id="@+id/btnSelectAll" style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content" android:layout_height="48dp" android:minWidth="0dp"
+            android:textColor="@color/ui_accent" android:text="全选" />
+    </LinearLayout>
+
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <androidx.recyclerview.widget.RecyclerView android:id="@+id/grid"
+            android:layout_width="match_parent" android:layout_height="match_parent" />
+        <TextView android:id="@+id/empty" android:layout_gravity="center" android:visibility="gone"
+            android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:text="没有符合条件的图片" android:textAppearance="@style/TextAppearance.Suzu.Secondary" />
+    </FrameLayout>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginVertical="12dp" android:gravity="center_vertical" android:orientation="horizontal">
+        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_marginEnd="12dp" android:text="缩小至" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+        <include android:id="@+id/target" layout="@layout/view_resize_limit"
+            android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" />
+    </LinearLayout>
+</LinearLayout>

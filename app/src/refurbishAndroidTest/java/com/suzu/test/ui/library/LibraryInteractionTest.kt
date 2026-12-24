@@ -21,6 +21,9 @@ import androidx.test.runner.lifecycle.Stage
 import com.suzu.test.R
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.CategoryEntity
+import com.suzu.test.db.entity.ResourceCategoryEntity
+import com.suzu.test.ui.tools.ResizeActivity
+import com.suzu.test.ui.tools.ToolboxActivity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.share.ShareApp
 import com.suzu.test.share.SharePreferences
@@ -151,6 +154,56 @@ class LibraryInteractionTest {
                 main { detail.finish() }
             }
         } finally { runner.removeMonitor(monitor) }
+    }
+
+    @Test fun toolboxResizeOnlyChangesSelectedMatches() = runBlocking {
+        val category = db.categoryDao().insertCategory(CategoryEntity(name = "工具箱测试", sortOrder = Int.MAX_VALUE))
+        val first = resources.first().id
+        db.resourceCategoryDao().addResourceToCategory(ResourceCategoryEntity(first, category))
+        val monitor = runner.addMonitor(ResizeActivity::class.java.name, null, false)
+        try {
+            ActivityScenario.launch(ToolboxActivity::class.java).use { scenario ->
+                screenshot("toolbox.png")
+                scenario.onActivity {
+                    assertTrue(it.findViewById<View>(R.id.similarity).isShown)
+                    it.findViewById<View>(R.id.resize).performClick()
+                }
+                val page = runner.waitForMonitorWithTimeout(monitor, 5000) as ResizeActivity
+                try {
+                    val grid = page.findViewById<RecyclerView>(R.id.grid)
+                    val scope = page.findViewById<android.widget.Spinner>(R.id.spinnerScope)
+                    val apply = page.findViewById<View>(R.id.btnApplySide)
+                    val all = page.findViewById<View>(R.id.btnSelectAll)
+                    val min = page.findViewById<android.widget.EditText>(R.id.minSide)
+                    val max = page.findViewById<android.widget.EditText>(R.id.maxSide)
+                    await { main { all.isEnabled && scope.count >= 3 && grid.adapter!!.itemCount >= 2 } }
+                    main {
+                        all.performClick()
+                        scope.setSelection(scope.count - 1)
+                    }
+                    await { main { grid.adapter!!.itemCount == 1 && apply.isEnabled } }
+                    main { min.setText("33") }
+                    await { main { grid.adapter!!.itemCount == 0 && !apply.isEnabled } }
+                    main { min.setText("32"); max.setText("32") }
+                    await { main { grid.findViewHolderForAdapterPosition(0) != null && grid.adapter!!.itemCount == 1 && all.isEnabled } }
+                    main {
+                        assertFalse(apply.isEnabled)
+                        grid.findViewHolderForAdapterPosition(0)!!.itemView.performClick()
+                        page.findViewById<android.widget.EditText>(R.id.etMaxSide).setText("16")
+                    }
+                    screenshot("resize-tool.png")
+                    main { apply.performClick() }
+                    await { main { grid.adapter!!.itemCount == 0 && !apply.isEnabled } }
+                    assertEquals(16, db.resourceDao().getById(first)!!.width)
+                    assertEquals(32, db.resourceDao().getById(resources.last().id)!!.width)
+                    main { page.findViewById<View>(R.id.btnReset).performClick() }
+                    await { main { grid.adapter!!.itemCount >= 2 && all.isEnabled } }
+                } finally { main { page.finish() } }
+            }
+        } finally {
+            runner.removeMonitor(monitor)
+            db.categoryDao().deleteCategoryById(category)
+        }
     }
 
     @Test fun resizeUsesTheSharedSheetAndChangesOnlyTheSelectedItem() {
