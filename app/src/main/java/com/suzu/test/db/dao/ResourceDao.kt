@@ -47,6 +47,12 @@ interface ResourceDao {
         ORDER BY r.id LIMIT 1""")
     suspend fun getResizedWithWireKey(prefix: String, pixelMd5: String): ResourceEntity?
 
+    @Query("""SELECT r.* FROM lan_sync_state s JOIN resources r
+        ON r.id = CAST(substr(s.`key`, length(:prefix) + 1) AS INTEGER)
+        WHERE s.`key` GLOB :prefix || '*' AND r.file_md5 = :md5 AND r.is_animated = 1
+        ORDER BY r.id LIMIT 1""")
+    suspend fun getResizedGifWithWireKey(prefix: String, md5: String): ResourceEntity?
+
     @Query("SELECT * FROM resources WHERE id > :afterId ORDER BY id LIMIT :limit")
     suspend fun getImportIndexBatch(afterId: Long, limit: Int = 64): List<ResourceEntity>
 

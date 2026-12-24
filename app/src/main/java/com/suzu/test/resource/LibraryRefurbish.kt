@@ -1,5 +1,6 @@
 package com.suzu.test.resource
 
+import android.graphics.BitmapFactory
 import androidx.room.withTransaction
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.suzu.test.db.SuzuDatabase
@@ -9,6 +10,8 @@ import com.suzu.test.resource.hash.ResourceHasher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -36,18 +39,16 @@ internal class LibraryRefurbish(
         suspend fun <T> transaction(block: suspend (SupportSQLiteDatabase) -> T): T =
             database.withTransaction { block(database.openHelper.writableDatabase) }
 
-        val initial = transaction { db ->
+        val initial = editing.withLock { transaction { db ->
             val previous = readState(db, RECEIPT)
             archivePreviousRun(db)
             if (previous == DONE) return@transaction null
-
             // A stopped process can leave an output file before its SQLite commit.
             resources.listFiles { file -> file.isFile && file.name.matches(STAGED_NAME) }?.forEach { file ->
                 if (!db.exists("SELECT 1 FROM resources WHERE filename = ?", arrayOf(file.name)))
                     Files.delete(file.toPath())
             }
             staging.listFiles()?.forEach { Files.delete(it.toPath()) }
-
             if (previous != null) {
                 val (_, end, last) = previous.split(':')
                 Scan(end.toLong(), last.toLong())
@@ -58,7 +59,7 @@ internal class LibraryRefurbish(
                     null
                 } else Scan(end, 0).also { writeState(db, RECEIPT, it.state()) }
             }
-        } ?: return@withContext
+        } } ?: return@withContext
 
         var scan = initial
         while (true) {
@@ -75,47 +76,81 @@ internal class LibraryRefurbish(
             for (row in batch) {
                 ensureActive()
                 val next = scan.copy(last = row.id)
-                val oldFile = File(resources, row.name)
-                val clean = try { ResourceCleaner.normalizeOversized(oldFile) }
-                    catch (_: FileNotFoundException) { null }
-                val key = clean?.let { "p:${it.md5}" }
-                val newName = "$PREFIX${row.id}.png"
-                val temp = File(staging, newName)
-                val replaced = try {
-                    val md5 = if (clean != null && transaction { matchingRow(database, row) } != null) {
-                        if (availableBytes() < clean.pngBytes.size.toLong() + SPACE_RESERVE)
-                            throw IOException("空间不足，保留原图并暂停清洗")
-                        check(staging.isDirectory || staging.mkdirs())
-                        FileOutputStream(temp).use { it.write(clean.pngBytes); it.fd.sync() }
-                        ResourceHasher.fileMd5(clean.pngBytes)
-                    } else null
-                    transaction { db ->
-                        val current = if (md5 != null) matchingRow(database, row) else null
-                        val replace = if (current != null && md5 != null && key != null) {
-                            // Android's v1 history stores only a revision token, not the synced keys.
-                            // Keep the old asset for the wire while using the resized file locally.
-                            val keepKey = key != row.key && (
-                                db.exists("SELECT 1 FROM lan_sync_state WHERE `key` LIKE 'revision:%'") ||
-                                    db.exists("SELECT 1 FROM resources WHERE sync_key = ?", arrayOf(key)))
-                            Files.move(temp.toPath(), File(resources, newName).toPath(), StandardCopyOption.ATOMIC_MOVE)
-                            db.execSQL("""UPDATE resources SET filename = ?, format = 'PNG', is_animated = 0, sync_key = ?,
-                                pixel_md5 = ?, file_md5 = ?, width = ?, height = ?, byte_size = ? WHERE id = ?""", arrayOf(
-                                newName, if (keepKey) row.key else key, clean.md5, md5, clean.width, clean.height, clean.pngBytes.size.toLong(), row.id))
-                            if (keepKey) writeState(db, WireOriginals.PREFIX + row.id, WireOriginals.encode(current))
-                            else writeState(db, ORIGINAL + row.id, row.name)
-                            true
-                        } else false
-                        writeState(db, RECEIPT, next.state())
-                        replace
-                    }
-                } finally { temp.delete() }
+                val replaced = editing.withLock { resizeRow(database, row, ResourceCleaner.MAX_SIDE, next) }
                 scan = next
-                if (replaced) {
-                    ImportIdentityIndex.invalidate(resources, listOf(row.name))
-                    afterCommit(row.id)
-                }
+                if (replaced) afterCommit(row.id)
             }
         }
+    }
+
+    suspend fun resize(database: SuzuDatabase, ids: Collection<Long>, limit: Int,
+        progress: (Int) -> Unit = {}): Int = withContext(Dispatchers.IO) {
+        require(limit in 1..ResourceCleaner.MAX_SIDE)
+        var changed = 0
+        for ((index, id) in ids.withIndex()) {
+            ensureActive()
+            editing.withLock {
+                val item = database.resourceDao().getById(id)
+                if (item != null && resizeRow(database, Row(id, item.filename, item.syncKey), limit, null)) changed++
+            }
+            progress(index + 1)
+        }
+        changed
+    }
+
+    // A new filename leaves previews and already shared URIs readable. Commit the
+    // same resource ID, its new local identity and optional scan cursor together.
+    private suspend fun resizeRow(database: SuzuDatabase, row: Row, limit: Int, next: Scan?): Boolean {
+        val bytes = try { ResourceCleaner.normalizeOversized(File(resources, row.name), limit) }
+            catch (_: FileNotFoundException) { null }
+        if (bytes == null) {
+            if (next != null) database.withTransaction {
+                writeState(database.openHelper.writableDatabase, RECEIPT, next.state())
+            }
+            return false
+        }
+        if (availableBytes() < bytes.size.toLong() + SPACE_RESERVE)
+            throw IOException("空间不足，保留原图并暂停清洗")
+        val animated = ResourceHasher.isGif(bytes)
+        val format = if (animated) "GIF" else "PNG"
+        val name = "$PREFIX${row.id}-$limit.${format.lowercase()}"
+        val md5 = ResourceHasher.fileMd5(bytes)
+        val pixel = if (animated) null else requireNotNull(ResourceCleaner.decodeStatic(bytes)).use { it.md5 }
+        val key = if (animated) "f:$md5" else "p:$pixel"
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        check(staging.isDirectory || staging.mkdirs())
+        val temp = File.createTempFile("resize-", ".part", staging)
+        val replaced = try {
+            FileOutputStream(temp).use { it.write(bytes); it.fd.sync() }
+            database.withTransaction {
+                val db = database.openHelper.writableDatabase
+                val current = matchingRow(database, row)
+                if (current != null) {
+                    val wire = WireOriginals.PREFIX + row.id
+                    val original = readState(db, wire)
+                    val keepKey = key != row.key && (
+                        (next != null && db.exists("SELECT 1 FROM lan_sync_state WHERE `key` LIKE 'revision:%'")) ||
+                        db.exists("SELECT 1 FROM resources WHERE sync_key = ?", arrayOf(key)))
+                    Files.move(temp.toPath(), File(resources, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
+                    db.execSQL("""UPDATE resources SET filename = ?, format = ?, is_animated = ?, sync_key = ?,
+                        pixel_md5 = ?, file_md5 = ?, width = ?, height = ?, byte_size = ? WHERE id = ?""", arrayOf(
+                        name, format, if (animated) 1 else 0, if (keepKey) row.key else key,
+                        pixel, md5, bounds.outWidth, bounds.outHeight, bytes.size.toLong(), row.id))
+                    if (keepKey && original == null) writeState(db, wire, WireOriginals.encode(current))
+                    else writeState(db, ORIGINAL + row.name, row.name)
+                    if (!keepKey && original != null) {
+                        val oldName = JSONObject(original).getString("name")
+                        writeState(db, ORIGINAL + oldName, oldName)
+                        db.execSQL("DELETE FROM lan_sync_state WHERE `key` = ?", arrayOf(wire))
+                    }
+                }
+                if (next != null) writeState(db, RECEIPT, next.state())
+                current != null
+            }
+        } finally { temp.delete() }
+        if (replaced) ImportIdentityIndex.invalidate(resources, listOf(row.name))
+        return replaced
     }
 
     private suspend fun matchingRow(database: SuzuDatabase, row: Row): ResourceEntity? =
@@ -170,12 +205,13 @@ internal class LibraryRefurbish(
         query(sql, args).use { it.moveToFirst() }
 
     private companion object {
-        const val PREFIX = "refurbish-v2-"
-        const val RECEIPT = "android.library-refurbish.v2"
+        val editing = Mutex()
+        const val PREFIX = "refurbish-v3-"
+        const val RECEIPT = "android.library-refurbish.v3"
         const val OLD_RECEIPT = "android.library-refurbish.v1"
         const val ORIGINAL = "$OLD_RECEIPT.original:"
         const val DONE = "done"
         const val SPACE_RESERVE = 16L * 1024 * 1024
-        val STAGED_NAME = Regex("""refurbish-v[12]-[0-9]+\.png""")
+        val STAGED_NAME = Regex("""refurbish-v[123]-[0-9]+(-[0-9]+)?\.(png|gif)""")
     }
 }

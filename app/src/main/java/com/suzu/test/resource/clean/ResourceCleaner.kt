@@ -9,7 +9,6 @@ import java.io.DataInputStream
 import java.io.EOFException
 import java.io.File
 import java.nio.ByteBuffer
-import kotlin.math.round
 
 sealed class CleanResult {
     data class StaticImage(
@@ -40,7 +39,6 @@ object ResourceCleaner {
     ) : AutoCloseable {
         val width: Int = bitmap.width
         val height: Int = bitmap.height
-        internal val wasScaled: Boolean get() = png != null
 
         fun encode(): CleanResult.StaticImage {
             return CleanResult.StaticImage(png ?: encodePng(bitmap), width, height, md5)
@@ -68,7 +66,7 @@ object ResourceCleaner {
     }
 
     fun decodeStatic(bytes: ByteArray, normalize: Boolean = false): DecodedStaticImage? {
-        val png = if (normalize) scaledPng(bytes) else null
+        val png = if (normalize) resizeIfNeeded(bytes, MAX_SIDE, animated = false) else null
         val bitmap = ResourceHasher.decodeRgba(png ?: bytes) ?: return null
         return try {
             DecodedStaticImage(bitmap, ResourceHasher.pixelMd5(bitmap), png)
@@ -78,49 +76,50 @@ object ResourceCleaner {
         }
     }
 
-    private fun scaledPng(bytes: ByteArray): ByteArray? {
+    internal fun resizeIfNeeded(bytes: ByteArray, limit: Int, animated: Boolean): ByteArray? {
+        require(limit in 1..MAX_SIDE)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        return scaledPng(bounds) {
-            requireNotNull(BitmapFactory.decodeByteArray(bytes, 0, bytes.size, it)) { "Unable to resize image" }
-        }
+        if (maxOf(bounds.outWidth, bounds.outHeight) <= limit) return null
+        return requireNotNull(resize(bytes, null, bounds, limit, animated)) { "Unable to resize image" }
     }
 
-    internal fun normalizeOversized(file: File): CleanResult.StaticImage? {
+    internal fun normalizeOversized(file: File, limit: Int = MAX_SIDE): ByteArray? {
+        require(limit in 1..MAX_SIDE)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeFile(file.absolutePath, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0 || maxOf(bounds.outWidth, bounds.outHeight) <= MAX_SIDE)
-            return null
-
-        val still = file.inputStream().buffered().use { stream ->
+        if (maxOf(bounds.outWidth, bounds.outHeight) <= limit) return null
+        val animated = file.inputStream().buffered().use { stream ->
             val input = DataInputStream(stream)
             try {
                 when (bounds.outMimeType) {
-                    "image/gif" -> isSingleFrameGif(input)
-                    "image/png" -> !isAnimatedPng(input)
-                    "image/webp" -> !isAnimatedWebP(input)
-                    else -> true
+                    "image/gif" -> !isSingleFrameGif(input)
+                    "image/png" -> if (isAnimatedPng(input)) return null else false
+                    "image/webp" -> if (isAnimatedWebP(input)) return null else false
+                    else -> false
                 }
-            } catch (_: EOFException) { false }
+            } catch (_: EOFException) { return null }
         }
-        if (!still) return null
-        val png = scaledPng(bounds) { BitmapFactory.decodeFile(file.absolutePath, it) } ?: return null
-        return decodeStatic(png)?.use { CleanResult.StaticImage(png, it.width, it.height, it.md5) }
+        return resize(null, file.absolutePath, bounds, limit, animated)
     }
 
-    private fun scaledPng(bounds: BitmapFactory.Options, decode: (BitmapFactory.Options) -> Bitmap?): ByteArray? {
-        val side = maxOf(bounds.outWidth, bounds.outHeight)
-        if (side <= MAX_SIDE) return null
-        val scale = MAX_SIDE.toDouble() / side
-        val width = round(bounds.outWidth * scale).toInt().coerceAtLeast(1)
-        val height = round(bounds.outHeight * scale).toInt().coerceAtLeast(1)
-        // Filter premultiplied pixels, then decode the final PNG for its straight-RGBA key.
-        val options = BitmapFactory.Options().apply {
-            inSampleSize = Integer.highestOneBit(side / (2 * MAX_SIDE)).coerceAtLeast(1)
+    private fun resize(bytes: ByteArray?, path: String?, bounds: BitmapFactory.Options, limit: Int, animated: Boolean): ByteArray? {
+        val width = bounds.outWidth
+        val height = bounds.outHeight
+        // Keep sampled decoding for Android-only stills outside the desktop decoder's input range.
+        if (animated || (width.toLong() * height <= 16_000_000L &&
+                bounds.outMimeType !in setOf("image/heic", "image/heif", "image/avif"))) {
+            return SharedResize.resize(bytes, path, limit, animated)
         }
-        val source = decode(options) ?: return null
+        val side = maxOf(width, height)
+        val options = BitmapFactory.Options().apply {
+            inSampleSize = Integer.highestOneBit(side / (2 * limit)).coerceAtLeast(1)
+        }
+        val source = (if (bytes != null) BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+            else BitmapFactory.decodeFile(path, options)) ?: return null
+        fun fit(n: Int) = kotlin.math.round(n.toDouble() * limit / side).toInt().coerceAtLeast(1)
         try {
-            val scaled = Bitmap.createScaledBitmap(source, width, height, true)
+            val scaled = Bitmap.createScaledBitmap(source, fit(width), fit(height), true)
             return try { encodePng(scaled) } finally { if (scaled !== source) scaled.recycle() }
         } finally { source.recycle() }
     }

@@ -68,6 +68,7 @@ class LibraryInteractionTest {
 
     @After fun clean(): Unit = runBlocking {
         resources.forEach {
+            db.resourceDao().getById(it.id)?.let { row -> File(context.filesDir, "resources/${row.filename}").delete() }
             db.resourceDao().deleteById(it.id)
             File(context.filesDir, "resources/${it.filename}").delete()
         }
@@ -152,6 +153,33 @@ class LibraryInteractionTest {
         } finally { runner.removeMonitor(monitor) }
     }
 
+    @Test fun resizeUsesTheSharedSheetAndChangesOnlyTheSelectedItem() {
+        ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
+            waitImage(scenario)
+            scenario.onActivity { image(it)!!.performLongClick() }
+            await { main { action("resize") != null } }
+            main { action("resize")!!.performClick() }
+            fun field() = WindowInspector.getGlobalWindowViews().asReversed()
+                .firstNotNullOfOrNull { it.findViewById<android.widget.EditText>(R.id.etMaxSide) }
+            await { main { field() != null } }
+            screenshot("resize.png")
+            main {
+                val input = field()!!
+                val apply = input.rootView.findViewById<View>(R.id.btnApplySide)
+                input.setText("721")
+                apply.performClick()
+                assertNotNull(input.error)
+                input.setText("16")
+                apply.performClick()
+            }
+            await { main { field() == null } }
+            runBlocking {
+                assertEquals(16, db.resourceDao().getById(resources[0].id)!!.width)
+                assertEquals(resources[1], db.resourceDao().getById(resources[1].id))
+            }
+        }
+    }
+
     @Test fun selectionAndSortingDoNotShareAndBatchMenuUsesFramework() {
         ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
             waitImage(scenario)
@@ -162,7 +190,7 @@ class LibraryInteractionTest {
                 it.findViewById<View>(R.id.btnBatchOperation).performClick()
             }
             await { main { action("keywords") != null } }
-            main { assertNotNull(action("export")); assertNull(resumedShare()) }
+            main { assertNotNull(action("export")); assertNotNull(action("resize")); assertNull(resumedShare()) }
             screenshot("batch-menu.png")
             closeSheet()
             scenario.onActivity {

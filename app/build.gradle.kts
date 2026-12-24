@@ -90,13 +90,14 @@ android {
 
     // Compress WeChat's native dependencies; Android extracts them once at installation.
     packaging.jniLibs.useLegacyPackaging = true
+    sourceSets.getByName("main").jniLibs.srcDir("src/resize/jniLibs")
 
     // Run this device-only sender check without compiling unrelated experimental tests.
     if (lanSyncTestOnly) {
         sourceSets.getByName("androidTest").java.setSrcDirs(listOf("src/lanSyncAndroidTest/java", "src/refurbishAndroidTest/java"))
         // Isolated UI/database tests do not exercise WeChat native authentication.
         // Keep them installable on x86 emulators; normal builds keep all runtime libraries.
-        sourceSets.getByName("main").jniLibs.setSrcDirs(emptyList<String>())
+        sourceSets.getByName("main").jniLibs.setSrcDirs(listOf("src/resize/jniLibs", "src/resizeTest/jniLibs"))
     } else if (providers.gradleProperty("ownImeOverlayTestOnly").orNull == "true") {
         sourceSets.getByName("androidTest").java.setSrcDirs(listOf("src/overlayAndroidTest/java"))
     } else {

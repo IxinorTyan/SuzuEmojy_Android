@@ -22,6 +22,7 @@ import androidx.viewpager2.widget.ViewPager2
 import androidx.room.withTransaction
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivityLibraryBinding
+import com.suzu.test.databinding.ViewResizeLimitBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
@@ -29,9 +30,12 @@ import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.ui.components.CategoryRows
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
+import com.suzu.test.ui.components.SuzuSheetDialog
+import com.suzu.test.ui.components.bindLimit
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.KeywordUtils
+import com.suzu.test.resource.LibraryRefurbish
 import com.suzu.test.resource.delete.ResourceDeleteHelper
 import com.suzu.test.resource.export.ResourceExportHelper
 import com.suzu.test.ui.picker.SlideSelectionHelper
@@ -42,6 +46,7 @@ import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
 
 class LibraryActivity : AppCompatActivity() {
 
@@ -513,8 +518,33 @@ class LibraryActivity : AppCompatActivity() {
         SuzuActionMenu.show(this, "批量操作", listOf(
             SuzuAction("keywords", "关键词", R.drawable.ic_edit_24) { showBatchKeywordsDialog() },
             SuzuAction("categories", "分组", R.drawable.ic_category_default) { showBatchCategoryDialog() },
+            SuzuAction("resize", "调整图片尺寸", R.drawable.ic_resize_24) { showResize(selectedIds.toList()) },
             SuzuAction("export", "导出", R.drawable.ic_export_simple) { handleBatchExport() }
         ))
+    }
+
+    private fun showResize(ids: List<Long>, preview: File? = null) {
+        val sheet = SuzuSheetDialog(this, if (preview != null) "最大边长" else "最大边长 · ${ids.size} 张", preview)
+        val controls = ViewResizeLimitBinding.inflate(sheet.layoutInflater)
+        controls.btnApplySide.text = "调整"
+        controls.bindLimit(this) { limit ->
+            controls.btnApplySide.isEnabled = false
+            controls.etMaxSide.isEnabled = false
+            val task = lifecycleScope.launch {
+                try {
+                    val count = LibraryRefurbish(filesDir).resize(database, ids, limit) { done ->
+                        controls.root.post { controls.btnApplySide.text = "$done/${ids.size}" }
+                    }
+                    if (isSelectionMode) setSelectionMode(false)
+                    Toast.makeText(this@LibraryActivity, "已调整 $count 张", Toast.LENGTH_SHORT).show()
+                } catch (e: IOException) {
+                    Toast.makeText(this@LibraryActivity, e.message, Toast.LENGTH_SHORT).show()
+                } finally { sheet.dismiss() }
+            }
+            sheet.setOnDismissListener { task.cancel() }
+        }
+        sheet.setBody(controls.root)
+        sheet.show()
     }
 
     private fun handleBatchMoveToEdge(front: Boolean) {
@@ -765,6 +795,9 @@ class LibraryActivity : AppCompatActivity() {
                 SuzuAction("detail", "详情", R.drawable.ic_info_24) { openDetailActivity(resource) },
                 SuzuAction("keywords", "编辑关键词", R.drawable.ic_edit_24, newGroup = true) { showEditKeywordsDialog(resource) },
                 SuzuAction("categories", "分组", R.drawable.ic_category_default) { showCategoryAssignmentDialog(resource) },
+                SuzuAction("resize", "调整图片尺寸", R.drawable.ic_resize_24) {
+                    showResize(listOf(resource.id), File(resourcesDir, resource.filename))
+                },
                 SuzuAction("front", "移动到最前", R.drawable.ic_batch_top, newGroup = true) { moveSingleResourceToEdge(resource.id, true) },
                 SuzuAction("back", "移动到最后", R.drawable.ic_batch_bottom) { moveSingleResourceToEdge(resource.id, false) },
                 SuzuAction("sort", "调整位置", R.drawable.ic_reorder_24) { enterSortingMode() },

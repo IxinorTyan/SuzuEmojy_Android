@@ -1,0 +1,40 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="horizontal"
+    android:gravity="center_vertical">
+
+    <EditText
+        android:id="@+id/etMaxSide"
+        android:layout_width="0dp"
+        android:layout_weight="1"
+        android:layout_height="48dp"
+        android:inputType="number"
+        android:selectAllOnFocus="true"
+        android:imeOptions="actionDone"
+        android:hint="1–720"
+        android:textSize="16sp"
+        android:textColor="@color/ui_ink"
+        android:textColorHint="@color/ui_subtle"
+        android:background="@drawable/bg_rounded_input_field"
+        android:paddingHorizontal="14dp"
+        android:contentDescription="最大边长" />
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginHorizontal="12dp"
+        android:text="px"
+        android:textColor="@color/ui_muted" />
+
+    <Button
+        android:id="@+id/btnApplySide"
+        android:layout_width="wrap_content"
+        android:layout_height="48dp"
+        android:text="保存"
+        android:textColor="@color/ui_on_accent"
+        android:backgroundTint="@color/ui_accent"
+        app:cornerRadius="10dp" />
+</LinearLayout>

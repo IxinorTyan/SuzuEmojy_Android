@@ -307,7 +307,10 @@ class LibraryRefurbishTest {
                 assertEquals(originalNormalized.pixelMd5, resized.pixelMd5)
                 assertNotEquals(originalNormalized.syncKey, resized.syncKey)
                 assertEquals(3, db.resourceDao().getAllResources().size)
-                assertEquals(animation.filename, db.resourceDao().getById(animation.resourceId)!!.filename)
+                val movie = db.resourceDao().getById(animation.resourceId)!!
+                assertTrue(movie.isAnimated)
+                assertEquals(720 to 1, dimensions(File(dir, movie.filename)))
+                assertEquals(animation.resourceId, importer.import(gif).existingResourceId)
                 assertArrayEquals(gif, gifFile.readBytes())
             }
         } finally { root.deleteRecursively() }

@@ -30,7 +30,8 @@ data class ImportResult(
 class ResourceImportService(
     private val context: Context,
     private val database: SuzuDatabase,
-    private val targetDir: File = File(context.filesDir, "resources")
+    private val targetDir: File = File(context.filesDir, "resources"),
+    private val maxSide: Int = ImportSize.read(context)
 ) {
     companion object {
         private const val MODULE = "ResourceImportService"
@@ -90,12 +91,18 @@ class ResourceImportService(
             require(it.syncKey == expectedKey) { "资源的 sync_key 校验失败" }
         }.content ?: error("资源没有可同步的内容")
 
-    private suspend fun prepare(bytes: ByteArray, checkDuplicate: Boolean, local: Boolean,
+    private suspend fun prepare(source: ByteArray, checkDuplicate: Boolean, local: Boolean,
         allowSentMatch: Boolean = local): PreparedResource {
         currentCoroutineContext().ensureActive()
-        val gif = ResourceHasher.isGif(bytes)
+        val gif = ResourceHasher.isGif(source)
+        if (ResourceCleaner.isAnimatedWebP(source) || (local && ResourceCleaner.isAnimatedPng(source)))
+            throw IllegalArgumentException("Unsupported animated image format")
+        val animated = gif && (!local || !ResourceCleaner.isSingleFrameGif(source))
+        val resized = if (local) ResourceCleaner.resizeIfNeeded(source, maxSide, animated) else null
+        val bytes = resized ?: source
         val coroutine = currentCoroutineContext()
-        val gifIdentity = if (gif) GifContentIdentity.read(bytes.inputStream()) { coroutine.ensureActive() } else null
+        val gifIdentity = if (gif && (resized == null || animated))
+            GifContentIdentity.read(bytes.inputStream()) { coroutine.ensureActive() } else null
         if (gif && local && checkDuplicate && allowSentMatch && gifIdentity != null) {
             gifWarmup.withLock {
                 if (!gifsWarmed) {
@@ -110,28 +117,34 @@ class ResourceImportService(
                 }
             }
         }
-        if (gif && (!local || gifIdentity == null || !ResourceCleaner.isSingleFrameGif(bytes))) {
+        if (animated || (gif && resized == null && gifIdentity == null)) {
             return when (val clean = ResourceCleaner.passthroughGif(bytes)) {
                 is CleanResult.GifImage -> {
                     val key = "f:${clean.md5}"
-                    val existing = if (checkDuplicate) database.resourceDao().getBySyncKey(key) else null
+                    val existing = if (checkDuplicate) database.resourceDao().getBySyncKey(key)
+                        ?: if (local) database.resourceDao().getResizedGifWithWireKey(WireOriginals.PREFIX, clean.md5) else null
+                    else null
                     if (existing != null) {
                         if (local) require(matchesBytes(File(targetDir, existing.filename), bytes)) { "GIF identity collision" }
-                        PreparedResource(key, null, bytes, local, existing,
+                        PreparedResource(existing.syncKey, null, bytes, local, existing,
                             verifiedRevision = ImportIdentityIndex.revision(File(targetDir, existing.filename)),
                             allowLocalAliases = allowSentMatch)
-                    } else PreparedResource(key, Content(
-                        clean.gifBytes, "GIF", true, null, clean.md5, clean.width, clean.height, gifIdentity
-                    ), local = local, allowLocalAliases = allowSentMatch)
+                    } else {
+                        if (resized != null && checkDuplicate) findUnscaled(source, key)?.let { old ->
+                            return PreparedResource(old.syncKey, null, source, local, old,
+                                verifiedRevision = ImportIdentityIndex.revision(File(targetDir, old.filename)),
+                                allowLocalAliases = allowSentMatch)
+                        }
+                        PreparedResource(key, Content(
+                            clean.gifBytes, "GIF", true, null, clean.md5, clean.width, clean.height, gifIdentity
+                        ), local = local, allowLocalAliases = allowSentMatch)
+                    }
                 }
                 is CleanResult.UnsupportedFormat -> throw IllegalArgumentException("Unsupported format: ${clean.reason}")
                 else -> error("Expected GIF")
             }
         }
-        if (ResourceCleaner.isAnimatedWebP(bytes) || (local && ResourceCleaner.isAnimatedPng(bytes))) {
-            throw IllegalArgumentException("Unsupported animated image format")
-        }
-        val decoded = ResourceCleaner.decodeStatic(bytes, normalize = local)
+        val decoded = ResourceCleaner.decodeStatic(bytes)
             ?: throw IllegalArgumentException("Unsupported format: Failed to decode image bytes into RGBA Bitmap")
         return decoded.use {
             currentCoroutineContext().ensureActive()
@@ -148,8 +161,8 @@ class ResourceImportService(
             } else {
                 // During migration (or when a paired library must keep a wire identity),
                 // the same source may still be stored at its original dimensions.
-                if (local && checkDuplicate && (it.wasScaled || ResourceHasher.isGif(bytes))) findUnscaled(bytes, key)?.let { old ->
-                    return PreparedResource(old.syncKey, null, bytes, local, old,
+                if (local && checkDuplicate && (resized != null || gif)) findUnscaled(source, key)?.let { old ->
+                    return PreparedResource(old.syncKey, null, source, local, old,
                         verifiedRevision = ImportIdentityIndex.revision(File(targetDir, old.filename)),
                         allowLocalAliases = allowSentMatch)
                 }
@@ -158,7 +171,7 @@ class ResourceImportService(
                     return PreparedResource(old.syncKey, null, bytes, local, old, match,
                         ImportIdentityIndex.revision(File(targetDir, old.filename)))
                 }
-                val clean = it.encode()
+                val clean = if (resized != null) CleanResult.StaticImage(resized, it.width, it.height, it.md5) else it.encode()
                 PreparedResource(key, Content(
                     clean.pngBytes, "PNG", false, clean.md5, ResourceHasher.fileMd5(clean.pngBytes),
                     clean.width, clean.height
@@ -212,8 +225,11 @@ class ResourceImportService(
                     database.withTransaction {
                         val dao = database.resourceDao()
                         // Preparation may run ahead. Recheck identity under the write transaction.
-                        val exact = dao.getBySyncKey(prepared.syncKey) ?: content?.pixelMd5
-                            ?.takeIf { prepared.local }?.let { dao.getResizedWithWireKey(WireOriginals.PREFIX, it) }
+                        val exact = dao.getBySyncKey(prepared.syncKey) ?: when {
+                            !prepared.local || content == null -> null
+                            content.isAnimated -> dao.getResizedGifWithWireKey(WireOriginals.PREFIX, content.fileMd5)
+                            else -> content.pixelMd5?.let { dao.getResizedWithWireKey(WireOriginals.PREFIX, it) }
+                        }
                         val gifMatch = if (exact == null && prepared.local && prepared.allowLocalAliases && content?.gifIdentity != null)
                             ImportIdentityIndex(context, targetDir).use { it.findGif(content.bytes, dao, content.gifIdentity) } else null
                         val existing = exact ?: gifMatch

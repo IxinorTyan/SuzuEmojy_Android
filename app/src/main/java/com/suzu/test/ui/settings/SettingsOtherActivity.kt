@@ -5,11 +5,15 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
 import androidx.lifecycle.lifecycleScope
 import com.suzu.test.databinding.ActivitySettingsOtherBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.log.TestLog
+import com.suzu.test.resource.ImportSize
+import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.share.SharePreferences
+import com.suzu.test.ui.components.bindLimit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -52,6 +56,18 @@ class SettingsOtherActivity : AppCompatActivity() {
         binding.switchConvertPngToGif.setOnCheckedChangeListener { _, isChecked ->
             sp.edit().putBoolean(KEY_CONVERT_PNG_TO_GIF, isChecked).apply()
             TestLog.i(MODULE, "已更新静态 PNG 转 GIF 开关: $isChecked")
+        }
+
+        binding.switchImportLimit.isChecked = ImportSize.read(this) < ResourceCleaner.MAX_SIDE
+        binding.importLimit.root.isVisible = binding.switchImportLimit.isChecked
+        binding.switchImportLimit.setOnCheckedChangeListener { _, enabled ->
+            binding.importLimit.root.isVisible = enabled
+            if (!enabled) ImportSize.save(this, ResourceCleaner.MAX_SIDE)
+        }
+        binding.importLimit.bindLimit(this) { side ->
+            ImportSize.save(this, side)
+            binding.switchImportLimit.isChecked = side < ResourceCleaner.MAX_SIDE
+            Toast.makeText(this, "已保存", Toast.LENGTH_SHORT).show()
         }
 
         setupCacheCleaner()
