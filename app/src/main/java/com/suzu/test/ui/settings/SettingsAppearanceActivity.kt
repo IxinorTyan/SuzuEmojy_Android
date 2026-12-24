@@ -266,6 +266,11 @@ class SettingsAppearanceActivity : AppCompatActivity() {
             TestImageIME.instance?.applyKeyboardConfigLayout()
         }
 
+        binding.switchKeyboardFade.isChecked = KeyboardConfig.isSwitchFadeEnabled(this)
+        binding.switchKeyboardFade.setOnCheckedChangeListener { _, enabled ->
+            KeyboardConfig.setSwitchFadeEnabled(this, enabled)
+        }
+
         val currentHeight = KeyboardConfig.getGridHeightDp(this)
         binding.sbKeyboardHeight.progress = currentHeight - KeyboardConfig.MIN_GRID_HEIGHT_DP
         binding.tvHeightValue.text = "$currentHeight dp"

@@ -47,6 +47,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
 
     // Record only our own view tree. No screen capture or third-party keyboard content.
     private inner class Surface : FrameLayout(service) {
+        val fadeEnabled = KeyboardConfig.isSwitchFadeEnabled(service)
         private val baseColor = KeyboardTheme.current(service).gridBg
 
         init {
@@ -166,7 +167,7 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
         if (entering) {
             withTimeoutOrNull(320L) { firstPage.await() }
             view.viewTreeObserver.removeOnPreDrawListener(checkPage)
-            view.enter()
+            if (view.fadeEnabled) view.enter() else view.alpha = 1f
         }
         val drawn = CompletableDeferred<Unit>()
         view.afterFrame { drawn.complete(Unit) }
@@ -212,8 +213,12 @@ internal class ImeTransitionCover(private val service: TestAccessibilityService)
             TestImageIME.instance?.sendFromHandoff(item, target.packageName)
         }
         if (returning) {
-            view.animate().alpha(0f).setInterpolator(fadeCurve).setDuration(140L)
-                .withEndAction { if (overlay === view) hide() }.start()
+            if (view.fadeEnabled) {
+                view.animate().alpha(0f).setInterpolator(fadeCurve).setDuration(140L)
+                    .withEndAction { if (overlay === view) hide() }.start()
+            } else {
+                hide()
+            }
         } else {
             // The system may still be translating the new IME surface after its
             // first commit. Keep only the non-touchable snapshot until it settles.

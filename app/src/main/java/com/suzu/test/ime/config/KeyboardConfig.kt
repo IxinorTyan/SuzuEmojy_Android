@@ -8,6 +8,7 @@ object KeyboardConfig {
     const val KEY_GRID_HEIGHT_DP = "keyboard_grid_height_dp"
     private const val FOLLOW_HEIGHT = "keyboard_follow_original_height"
     private const val SWIPE_EXPANSION = "keyboard_swipe_expansion"
+    private const val SWITCH_FADE = "keyboard_switch_fade"
     const val KEY_SPAN_COUNT = "keyboard_span_count"
 
     const val DEFAULT_GRID_HEIGHT_DP = 190
@@ -63,6 +64,14 @@ object KeyboardConfig {
     fun setSwipeExpansionEnabled(context: Context, enabled: Boolean) {
         context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).edit()
             .putBoolean(SWIPE_EXPANSION, enabled).apply()
+    }
+
+    fun isSwitchFadeEnabled(context: Context): Boolean =
+        context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).getBoolean(SWITCH_FADE, true)
+
+    fun setSwitchFadeEnabled(context: Context, enabled: Boolean) {
+        context.getSharedPreferences(SP_NAME, Context.MODE_PRIVATE).edit()
+            .putBoolean(SWITCH_FADE, enabled).apply()
     }
 
     private fun originalHeightKey(context: Context) =
