@@ -190,6 +190,7 @@ class TestImageIME : InputMethodService() {
             private var travel = 0
             private var closing = false
             private var touchY = 0
+            private var pullPagerHeight = 0
 
             override fun onStartNestedScroll(child: View, target: View, axes: Int): Boolean =
                 target.id == R.id.rvPageGrid && (travel > 0 || extraHeight > 0) && expansion?.isRunning != true
@@ -258,6 +259,19 @@ class TestImageIME : InputMethodService() {
                     viewBinding.llTabHeaderBar.layoutParams.height - drawer
                 grid.layoutParams.height = (baseGridHeight + extraHeight)
                     .coerceIn(baseGridHeight, maxOf(baseGridHeight, available))
+                // Clip a stable pager during the pull. Don't push the last rows up
+                // to fill space that isn't visible yet.
+                if (extraHeight == 0) {
+                    pullPagerHeight = 0
+                } else if (pullPagerHeight == 0) {
+                    pullPagerHeight = keyboard.pagerAdapter.pullHeight(
+                        baseGridHeight + travel, viewBinding.vpCategoryPager.currentItem
+                    )
+                }
+                val pager = viewBinding.vpCategoryPager
+                val pagerHeight = maxOf(grid.layoutParams.height, minOf(pullPagerHeight, available))
+                if (pagerHeight < pager.height) keyboard.pagerAdapter.restorePullAnchors()
+                pager.layoutParams.height = pagerHeight
                 super.onMeasure(widthMeasureSpec, heightMeasureSpec)
                 // SoftInputWindow clamps ongoing drags to its bounds. Keep the transparent
                 // host tall enough to follow the finger; onComputeInsets limits new touches.

@@ -59,6 +59,25 @@ class CategoryPagerAdapter(
 
     fun getPositionForTab(tabKey: String): Int = tabs.indexOf(tabKey)
 
+    fun pullHeight(limit: Int, currentPage: Int): Int {
+        var height = limit
+        for (page in activeHolders) {
+            val grid = page.binding.rvPageGrid
+            page.clearPullAnchor()
+            if (!grid.isAttachedToWindow) continue
+            // Keep the empty hint centered. A grid already at the top cannot jump upward.
+            val current = page.bindingAdapterPosition == currentPage
+            if (current && grid.childCount == 0) height = grid.height
+            if (!grid.canScrollVertically(-1)) continue
+            // Preserve offscreen positions without limiting the visible page.
+            val bottom = page.capturePullAnchor(limit)
+            if (current) height = minOf(height, bottom)
+        }
+        return height
+    }
+
+    fun restorePullAnchors() = activeHolders.forEach { it.restorePullAnchor() }
+
     fun hasVisibleContent(position: Int): Boolean {
         val key = getTabKey(position) ?: return false
         val page = activeHolders.firstOrNull { it.currentTabKey == key } ?: return false
@@ -135,6 +154,33 @@ class CategoryPagerAdapter(
 
         private var loadJob: Job? = null
         private val gridLayoutManager = GridLayoutManager(context, spanCount)
+        private var pullAnchor = RecyclerView.NO_POSITION
+        private var pullOffset = 0
+
+        fun clearPullAnchor() { pullAnchor = RecyclerView.NO_POSITION }
+
+        fun capturePullAnchor(limit: Int): Int {
+            val grid = binding.rvPageGrid
+            val first = grid.getChildAt(0) ?: return limit
+            val position = grid.getChildAdapterPosition(first)
+            if (position == RecyclerView.NO_POSITION) return limit
+            val margins = first.layoutParams as RecyclerView.LayoutParams
+            val rowHeight = first.height + margins.topMargin + margins.bottomMargin
+            val rows = (imageAdapter.itemCount - position + spanCount - 1) / spanCount
+            val top = first.top - margins.topMargin
+            val bottom = top + rows * rowHeight + grid.paddingBottom
+            if (bottom < limit) {
+                pullAnchor = position
+                pullOffset = top - grid.paddingTop
+            }
+            return bottom
+        }
+
+        fun restorePullAnchor() {
+            if (pullAnchor == RecyclerView.NO_POSITION) return
+            gridLayoutManager.scrollToPositionWithOffset(pullAnchor, pullOffset)
+        }
+
         private val imageAdapter = ImageAdapter(
             onItemClick = onItemClick,
             onItemLongClick = onItemLongClick
@@ -152,6 +198,7 @@ class CategoryPagerAdapter(
 
             binding.rvPageGrid.addOnScrollListener(object : RecyclerView.OnScrollListener() {
                 override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+                    if (newState == RecyclerView.SCROLL_STATE_DRAGGING) clearPullAnchor()
                     if (newState != RecyclerView.SCROLL_STATE_IDLE) {
                         onGridScrolled()
                     }
@@ -212,6 +259,7 @@ class CategoryPagerAdapter(
         }
 
         fun bind(tabKey: String) {
+            clearPullAnchor()
             currentTabKey = tabKey
             updateSpanCount(spanCount)
             applyTheme()

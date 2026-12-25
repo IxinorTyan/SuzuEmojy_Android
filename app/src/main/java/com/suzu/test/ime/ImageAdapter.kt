@@ -1,6 +1,7 @@
 package com.suzu.test.ime
 
 import android.graphics.BitmapFactory
+import android.graphics.drawable.ColorDrawable
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -55,18 +56,34 @@ class ImageAdapter(
         val binding: ItemImageGridBinding
     ) : RecyclerView.ViewHolder(binding.root) {
 
+        private val background = GradientDrawable().apply {
+            cornerRadius = 4 * itemView.resources.displayMetrics.density
+        }
+        private val placeholderDrawable = ColorDrawable()
+        private var appliedTheme: KeyboardTheme? = null
+
+        init {
+            binding.flItemRoot.background = background
+            itemView.setOnClickListener {
+                val position = bindingAdapterPosition
+                if (position != RecyclerView.NO_POSITION) onItemClick(items[position])
+            }
+            itemView.setOnLongClickListener {
+                val position = bindingAdapterPosition
+                if (position != RecyclerView.NO_POSITION) onItemLongClick(items[position], itemView)
+                true
+            }
+        }
+
         fun bind(item: ImageItem) {
             val theme = KeyboardTheme.current(itemView.context)
             val itemColor = if (wallpaperVisible) ColorUtils.setAlphaComponent(theme.itemBgColor, 80) else theme.itemBgColor
-            val placeholderDrawable = android.graphics.drawable.ColorDrawable(itemColor)
-            val itemBgDrawable = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                setColor(itemColor)
-                val strokeWidthPx = (1 * itemView.resources.displayMetrics.density).toInt().coerceAtLeast(1)
-                setStroke(strokeWidthPx, theme.itemBorderColor)
-                cornerRadius = 4 * itemView.resources.displayMetrics.density
+            if (appliedTheme !== theme || placeholderDrawable.color != itemColor) {
+                appliedTheme = theme
+                placeholderDrawable.color = itemColor
+                background.setColor(itemColor)
+                background.setStroke(itemView.resources.displayMetrics.density.toInt().coerceAtLeast(1), theme.itemBorderColor)
             }
-            binding.flItemRoot.background = itemBgDrawable
             binding.flItemRoot.isSelected = false
 
             when (item) {
@@ -110,19 +127,6 @@ class ImageAdapter(
                         .diskCacheStrategy(DiskCacheStrategy.AUTOMATIC)
                         .into(binding.ivThumbnail)
                 }
-            }
-
-            itemView.setOnClickListener {
-                if (bindingAdapterPosition != RecyclerView.NO_POSITION) {
-                    onItemClick(item)
-                }
-            }
-
-            itemView.setOnLongClickListener {
-                if (bindingAdapterPosition != RecyclerView.NO_POSITION) {
-                    onItemLongClick(item, itemView)
-                }
-                true
             }
         }
     }
