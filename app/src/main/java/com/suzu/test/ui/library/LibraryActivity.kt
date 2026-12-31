@@ -32,7 +32,6 @@ import com.suzu.test.ui.components.SuzuSheetDialog
 import com.suzu.test.ui.components.bindLimit
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
-import com.suzu.test.resource.KeywordUtils
 import com.suzu.test.resource.LibraryRefurbish
 import com.suzu.test.resource.delete.ResourceDeleteHelper
 import com.suzu.test.resource.export.ResourceExportHelper
@@ -161,7 +160,6 @@ class LibraryActivity : AppCompatActivity() {
                 if (categoryController.currentSelection != selection) {
                     categoryController.selectCategory(selection, notify = false)
                 }
-                viewModel.selectCategory(selection)
                 val currentHolder = libraryPagerAdapter.getViewHolderForPosition(position)
                 val list = currentHolder?.displayedItems ?: emptyList()
                 currentDisplayedItems = list
@@ -824,68 +822,25 @@ class LibraryActivity : AppCompatActivity() {
     }
 
     private fun showEditKeywordsDialog(resource: ResourceEntity) {
-        val editText = EditText(this).apply {
-            setText(resource.keywords)
-            setSelection(text.length)
-            hint = "多个关键词用空格分隔"
-            setPadding(40, 30, 40, 30)
+        editKeywords(resource) { normalized ->
+            TestLog.i(MODULE, "已更新资源关键词: ID=${resource.id}, keywords='$normalized'")
         }
-
-        AlertDialog.Builder(this)
-            .setTitle("编辑关键词")
-            .setMessage("输入关键词（多个词用空格分隔）：")
-            .setView(editText)
-            .setPositiveButton("保存") { _, _ ->
-                val normalized = KeywordUtils.normalize(editText.text.toString())
-                lifecycleScope.launch(Dispatchers.IO) {
-                    database.resourceDao().updateKeywords(resource.id, normalized)
-                    TestLog.i(MODULE, "已更新资源关键词: ID=${resource.id}, keywords='$normalized'")
-                }
-            }
-            .setNegativeButton("取消", null)
-            .show()
     }
 
     private fun setResourceAsCategoryIcon(catId: Long, resId: Long) {
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                val cat = database.categoryDao().getCategoryById(catId)
-                if (cat != null) database.categoryDao().updateCategory(cat.copy(iconPath = "res:$resId"))
-            }
+            database.categoryDao().setIcon(catId, "res:$resId")
         }
     }
 
     private fun showCategoryAssignmentDialog(resource: ResourceEntity) {
-        lifecycleScope.launch {
-            val allCats: List<CategoryEntity> = withContext(Dispatchers.IO) {
-                database.categoryDao().getAllCategories()
-            }
-            if (allCats.isEmpty()) {
-                AlertDialog.Builder(this@LibraryActivity)
-                    .setTitle("分组")
-                    .setMessage("暂无任何自定义分组，请先在顶部「+」创建分组")
-                    .setPositiveButton("确定", null)
-                    .show()
-                return@launch
-            }
-
-            showMultiChoiceCategoryDialog(resource.id, allCats)
-        }
-    }
-
-    private suspend fun showMultiChoiceCategoryDialog(resourceId: Long, allCats: List<CategoryEntity>) {
-        val currentAssignedCatIds = withContext(Dispatchers.IO) {
-            database.resourceCategoryDao().getCategoryIdsByResourceId(resourceId).toSet()
-        }
-        CategoryRows.pickMany(this, lifecycleScope, "归类表情", allCats, currentAssignedCatIds) {
-            saveCategoryAssignments(resourceId, allCats, it)
-        }
-    }
-
-    private fun saveCategoryAssignments(resourceId: Long, allCats: List<CategoryEntity>, chosen: Set<Long>) {
-        lifecycleScope.launch {
-            database.resourceCategoryDao().saveAssignments(resourceId, allCats, chosen)
-        }
+        editAssignments(resource.id, onEmpty = {
+            AlertDialog.Builder(this)
+                .setTitle("分组")
+                .setMessage("暂无任何自定义分组，请先在顶部「+」创建分组")
+                .setPositiveButton("确定", null)
+                .show()
+        })
     }
 
     private fun showDeleteConfirmDialog(resource: ResourceEntity) {

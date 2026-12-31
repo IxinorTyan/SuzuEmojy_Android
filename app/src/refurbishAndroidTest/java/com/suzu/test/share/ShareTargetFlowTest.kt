@@ -322,6 +322,21 @@ class ShareTargetFlowTest {
         }
     }
 
+    @Test fun forwardingKeepsTimAndTelegramPackageDirectedAndPreservesImageGrant() {
+        val uri = android.net.Uri.parse("content://fixture/image")
+        val source = ShareTargets.imageIntent(uri, "image/gif", "test").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        for (pkg in listOf("com.tencent.tim", "org.telegram.messenger")) {
+            val result = ShareTargets.forwardingIntent(context.packageManager, source, pkg)
+            assertEquals(pkg, result.`package`)
+            assertNull(result.component)
+            assertEquals("image/gif", result.type)
+            assertEquals(uri, result.clipData!!.getItemAt(0).uri)
+            assertEquals(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK, result.flags)
+        }
+        assertNull(source.`package`)
+        assertNull(source.component)
+    }
+
     @Test fun wechatPrefersFriendsAndUnknownAmbiguityRequiresConfiguration() {
         fun entry(pkg: String, name: String) = ResolveInfo().apply {
             activityInfo = ActivityInfo().apply { packageName = pkg; this.name = name }

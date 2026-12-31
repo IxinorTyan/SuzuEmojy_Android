@@ -8,10 +8,13 @@ import android.os.SystemClock
 import android.view.View
 import android.view.ViewGroup
 import android.view.inspector.WindowInspector
+import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatDelegate
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
+import androidx.room.withTransaction
 import androidx.core.widget.NestedScrollView
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -22,6 +25,7 @@ import com.suzu.test.R
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
+import com.suzu.test.resource.delete.ResourceDeleteHelper
 import com.suzu.test.ui.tools.ResizeActivity
 import com.suzu.test.ui.tools.ToolboxActivity
 import com.suzu.test.db.entity.ResourceEntity
@@ -32,7 +36,9 @@ import com.suzu.test.share.ShareTargets
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
 import com.suzu.test.ui.export.ExportActivity
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -154,6 +160,109 @@ class LibraryInteractionTest {
                 main { detail.finish() }
             }
         } finally { runner.removeMonitor(monitor) }
+    }
+
+    private fun editGroup(category: CategoryEntity, operation: String, edit: (View) -> Unit) {
+        ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
+            scenario.onActivity {
+                CategoryDialogHelper(it, it.lifecycleScope).showCategoryMenuDialog(category, listOf(category)) {}
+            }
+            await { main { action(operation) != null } }
+            main { action(operation)!!.performClick() }
+            fun dialog() = WindowInspector.getGlobalWindowViews().asReversed()
+                .firstOrNull { it.findViewById<View>(android.R.id.button1)?.isShown == true }
+            await { main { dialog() != null } }
+            main {
+                val window = checkNotNull(dialog())
+                edit(window)
+                window.findViewById<View>(android.R.id.button1).performClick()
+            }
+            await { runBlocking {
+                val current = db.categoryDao().getCategoryById(category.id)
+                if (operation == "delete") current == null else current?.name != category.name
+            } }
+        }
+    }
+
+    @Test fun renamingFromAnOlderMenuKeepsNewCoverAndOrder() = runBlocking {
+        val dao = db.categoryDao()
+        val id = dao.insertCategory(CategoryEntity(name = "old-${UUID.randomUUID()}"))
+        try {
+            val opened = checkNotNull(dao.getCategoryById(id))
+            val latest = opened.copy(iconPath = "text:⭐", sortOrder = 42)
+            dao.updateCategory(latest)
+            val newName = "new-${UUID.randomUUID()}"
+            editGroup(opened, "rename") { descendants(it).filterIsInstance<EditText>().single().setText(newName) }
+            assertEquals(latest.copy(name = newName), dao.getCategoryById(id))
+        } finally {
+            dao.deleteCategoryById(id)
+        }
+    }
+
+    @Test fun deletingGroupWithImagesKeepsSharedFileAndItsOtherLink() = runBlocking {
+        val dao = db.categoryDao()
+        val remove = dao.insertCategory(CategoryEntity(name = "remove-${UUID.randomUUID()}"))
+        val keep = dao.insertCategory(CategoryEntity(name = "keep-${UUID.randomUUID()}"))
+        val (shared, exclusive) = resources
+        fun file(row: ResourceEntity) = File(context.filesDir, "resources/${row.filename}")
+        val content = file(shared).readBytes()
+        try {
+            val links = db.resourceCategoryDao()
+            links.addResourcesToCategoryBatch(resources.map { it.id }, remove)
+            links.addResourcesToCategoryBatch(listOf(shared.id), keep)
+            editGroup(checkNotNull(dao.getCategoryById(remove)), "delete") {
+                descendants(it).filterIsInstance<CheckBox>().single().isChecked = true
+            }
+            assertEquals(listOf(shared), links.getResourcesForCategoryList(keep))
+            assertArrayEquals(content, file(shared).readBytes())
+            assertNull(db.resourceDao().getById(exclusive.id))
+            assertFalse(file(exclusive).exists())
+        } finally {
+            dao.deleteCategoryById(remove)
+            dao.deleteCategoryById(keep)
+        }
+    }
+
+    @Test fun cancelledDeletionFinishesOnlyTheStartedBatchAndRechecksMembership() = runBlocking {
+        val groups = db.categoryDao()
+        val origin = groups.append("origin-${UUID.randomUUID()}")
+        val keep = groups.append("keep-${UUID.randomUUID()}")
+        val links = db.resourceCategoryDao()
+        val first = resources.first()
+        val last = resources.last()
+        val extra = mutableListOf<ResourceEntity>()
+        try {
+            db.withTransaction {
+                repeat(49) {
+                    val key = UUID.randomUUID().toString()
+                    val row = first.copy(id = 0, filename = "$key.png", syncKey = key)
+                    extra.add(row.copy(id = db.resourceDao().insert(row)))
+                }
+            }
+            val selected = listOf(first) + extra + last
+            links.addResourcesToCategoryBatch(selected.map { it.id }, origin)
+            ActivityScenario.launch(LibraryActivity::class.java).use { scenario ->
+                val result = CompletableDeferred<ResourceDeleteHelper.DeleteResult>()
+                // Hold the writer until the first batch is queued and the user has pressed cancel.
+                db.withTransaction {
+                    scenario.onActivity {
+                        ResourceDeleteHelper.deleteResources(it, it.lifecycleScope, db, selected,
+                            deletingCategoryId = origin) { result.complete(it) }
+                        WindowInspector.getGlobalWindowViews().asReversed()
+                            .firstNotNullOf { it.findViewById<View>(android.R.id.button2) }.performClick()
+                    }
+                    links.addResourcesToCategoryBatch(listOf(first.id), keep)
+                }
+                assertEquals(ResourceDeleteHelper.DeleteResult(49, 0, true), withTimeout(6000) { result.await() })
+                assertEquals(listOf(first), links.getResourcesForCategoryList(keep))
+                assertEquals(listOf(first, last), links.getResourcesForCategoryList(origin))
+                resources.forEach { assertTrue(File(context.filesDir, "resources/${it.filename}").exists()) }
+            }
+        } finally {
+            extra.forEach { db.resourceDao().deleteById(it.id) }
+            groups.deleteCategoryById(origin)
+            groups.deleteCategoryById(keep)
+        }
     }
 
     @Test fun toolboxResizeOnlyChangesSelectedMatches() = runBlocking {

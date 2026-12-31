@@ -5,6 +5,7 @@ import androidx.room.Delete
 import androidx.room.Insert
 import androidx.room.OnConflictStrategy
 import androidx.room.Query
+import androidx.room.Transaction
 import androidx.room.Update
 import com.suzu.test.db.entity.CategoryEntity
 import kotlinx.coroutines.flow.Flow
@@ -17,6 +18,27 @@ interface CategoryDao {
 
     @Update
     suspend fun updateCategory(category: CategoryEntity)
+
+    @Query("UPDATE categories SET icon_path = :path WHERE id = :id")
+    suspend fun setIcon(id: Long, path: String?)
+
+    @Query("UPDATE categories SET name = :name WHERE id = :id")
+    suspend fun rename(id: Long, name: String): Int
+
+    @Transaction
+    suspend fun append(name: String, iconPath: String? = null): Long =
+        insertCategory(CategoryEntity(name = name, iconPath = iconPath, sortOrder = (getMaxSortOrder() ?: 0) + 1))
+
+    @Transaction
+    suspend fun saveName(id: Long?, name: String): NameResult {
+        val existing = getCategoryByName(name)
+        if (existing != null && existing.id != id) return NameResult.DUPLICATE
+        if (id == null) append(name)
+        else if (rename(id, name) == 0) return NameResult.MISSING
+        return NameResult.SAVED
+    }
+
+    enum class NameResult { SAVED, DUPLICATE, MISSING }
 
     @Delete
     suspend fun deleteCategory(category: CategoryEntity)
@@ -45,7 +67,7 @@ interface CategoryDao {
     @Query("UPDATE categories SET sort_order = :sortOrder WHERE id = :id")
     suspend fun updateSortOrder(id: Long, sortOrder: Int)
 
-    @androidx.room.Transaction
+    @Transaction
     suspend fun reorderCategories(orderedIds: List<Long>) {
         orderedIds.forEachIndexed { index, id ->
             updateSortOrder(id, index)

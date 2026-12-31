@@ -1,13 +1,39 @@
 package com.suzu.test.share
 
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ResolveInfo
+import android.net.Uri
 
 internal object ShareTargets {
+    fun imageIntent(uri: Uri, mimeType: String, clipLabel: String) = Intent(Intent.ACTION_SEND).apply {
+        type = mimeType
+        putExtra(Intent.EXTRA_STREAM, uri)
+        clipData = ClipData.newRawUri(clipLabel, uri)
+        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+    }
+
+    private fun friendsActivity(packageName: String): String? = when (packageName) {
+        "com.tencent.mm" -> "com.tencent.mm.ui.tools.ShareImgUI"
+        "com.tencent.mobileqq" -> "com.tencent.mobileqq.activity.JumpActivity"
+        "com.tencent.qqlite" -> "com.tencent.qqlite.activity.JumpActivity"
+        else -> null
+    }
+
+    // TIM must resolve ACTION_SEND itself: explicitly launching JumpActivity opens the wrong card.
+    fun forwardingIntent(pm: PackageManager, shareIntent: Intent, packageName: String): Intent {
+        val preferred = friendsActivity(packageName)
+        if (preferred != null) {
+            val direct = Intent(shareIntent).setClassName(packageName, preferred)
+            if (direct.resolveActivity(pm) != null) return direct
+        }
+        return Intent(shareIntent).setPackage(packageName)
+    }
+
     fun queryActivities(context: Context): List<ResolveInfo> =
         listOf("image/*", "image/gif").flatMap { mimeType ->
             context.packageManager.queryIntentActivities(
@@ -52,11 +78,8 @@ internal object ShareTargets {
     ): ComponentName? {
         val components = candidates.map { ComponentName(it.activityInfo.packageName, it.activityInfo.name) }.distinct()
         val preferred = when (packageName) {
-            "com.tencent.mm" -> "com.tencent.mm.ui.tools.ShareImgUI"
-            "com.tencent.mobileqq" -> "com.tencent.mobileqq.activity.JumpActivity"
-            "com.tencent.qqlite" -> "com.tencent.qqlite.activity.JumpActivity"
             "org.telegram.messenger", "org.telegram.messenger.web" -> "org.telegram.ui.LaunchActivity"
-            else -> null
+            else -> friendsActivity(packageName)
         }
         components.firstOrNull { it.className == preferred }?.let { return it }
         val defaultComponent = default?.activityInfo?.let { ComponentName(it.packageName, it.name) }

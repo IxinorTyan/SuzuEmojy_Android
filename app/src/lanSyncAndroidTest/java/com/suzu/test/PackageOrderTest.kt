@@ -4,11 +4,14 @@ import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
 import androidx.room.Room
+import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import com.suzu.test.db.SuzuDatabase
+import com.suzu.test.db.dao.CategoryDao.NameResult
 import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
+import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.exportpkg.PackageExportProgress
 import com.suzu.test.resource.exportpkg.PackageExportStage
@@ -27,6 +30,46 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class PackageOrderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun editingGroupsPreservesOrderAndDoesNotReuseAnExistingName() = runBlocking {
+        val db = newLibrary()
+        try {
+            val groups = db.categoryDao()
+            val first = groups.append("first", "text:⭐")
+            assertEquals(NameResult.SAVED, groups.saveName(null, "second"))
+            assertEquals(NameResult.DUPLICATE, groups.saveName(first, "second"))
+            assertEquals(NameResult.DUPLICATE, groups.saveName(null, "first"))
+            assertEquals(NameResult.SAVED, groups.saveName(first, "updated"))
+            groups.setIcon(first, null)
+            assertEquals(listOf("updated", "second"), groups.getAllCategories().map { it.name })
+            assertEquals(null, groups.getCategoryById(first)?.iconPath)
+            groups.deleteCategoryById(first)
+            assertEquals(NameResult.MISSING, groups.saveName(first, "deleted"))
+        } finally {
+            db.close()
+        }
+    }
+
+    @Test fun bulkKeywordsCountChangedRowsOnceAcrossSqliteBatches() = runBlocking {
+        val db = newLibrary()
+        try {
+            val dao = db.resourceDao()
+            val ids = db.withTransaction {
+                (1..1001).map { n ->
+                    dao.insert(ResourceEntity(filename = "$n.png", format = "PNG", isAnimated = false,
+                        syncKey = "p:$n", pixelMd5 = null, fileMd5 = "$n", width = 1, height = 1, byteSize = 1))
+                }
+            }
+            dao.replaceKeywords(ids.first(), "  Cat   猫 猫 ")
+            assertEquals(1000, dao.batchAppendKeywords(ids + ids.first(), "猫"))
+            assertEquals("Cat 猫", dao.getById(ids.first())!!.keywords)
+            assertEquals("猫", dao.getById(ids.last())!!.keywords)
+            assertEquals(1, dao.batchRemoveKeywords(ids, "cat"))
+            assertEquals("猫", dao.getById(ids.first())!!.keywords)
+        } finally {
+            db.close()
+        }
+    }
 
     @Test fun pickerAndBatchKeepGalleryOrderAndDoNotRewriteExistingLinks() = runBlocking<Unit> {
         val db = newLibrary()

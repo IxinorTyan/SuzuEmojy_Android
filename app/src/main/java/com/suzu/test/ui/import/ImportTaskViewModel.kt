@@ -9,7 +9,6 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.viewModelScope
 import com.suzu.test.db.DatabaseProvider
-import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.ImportCategoryIcons
 import com.suzu.test.resource.ResourceImportService
@@ -301,10 +300,7 @@ class ImportTaskViewModel(application: Application, private val savedState: Save
             names.add(preset.name)
         }
         for (name in sourceItems.mapNotNull { normalizeFolderCategoryName(it.categoryName) }.distinct()) {
-            val existing = categoryDao.getCategoryByName(name)
-            val id = existing?.id ?: categoryDao.insertCategory(CategoryEntity(
-                name = name, sortOrder = (categoryDao.getMaxSortOrder() ?: 0) + 1
-            ))
+            val id = categoryDao.getCategoryByName(name)?.id ?: categoryDao.append(name)
             categoryIds.add(id)
             names.add(name)
         }

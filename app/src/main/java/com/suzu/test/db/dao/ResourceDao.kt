@@ -7,6 +7,7 @@ import androidx.room.OnConflictStrategy
 import androidx.room.Query
 import androidx.room.Update
 import com.suzu.test.db.entity.ResourceEntity
+import com.suzu.test.resource.KeywordUtils
 import kotlinx.coroutines.flow.Flow
 
 @Dao
@@ -89,43 +90,31 @@ interface ResourceDao {
     @Query("SELECT * FROM resources WHERE id IN (:ids)")
     suspend fun getResourcesByIds(ids: List<Long>): List<ResourceEntity>
 
+    @Query("""
+        SELECT r.* FROM resources r
+        INNER JOIN resource_categories rc ON rc.resource_id = r.id
+        WHERE rc.category_id = :categoryId AND r.id IN (:ids)
+          AND NOT EXISTS (SELECT 1 FROM resource_categories other
+                          WHERE other.resource_id = r.id AND other.category_id != :categoryId)
+    """)
+    suspend fun exclusiveMembers(categoryId: Long, ids: List<Long>): List<ResourceEntity>
+
     @Query("DELETE FROM resources WHERE id IN (:ids)")
     suspend fun deleteByIds(ids: List<Long>): Int
 
-    @Query("UPDATE resources SET keywords = :keywords WHERE id IN (:ids)")
-    suspend fun updateKeywordsBatch(ids: List<Long>, keywords: String)
-
-    @androidx.room.Transaction
-    suspend fun batchAppendKeywords(ids: List<Long>, appendRaw: String): Int {
-        if (ids.isEmpty() || appendRaw.isBlank()) return 0
-        val resources = getResourcesByIds(ids)
-        var changedCount = 0
-        for (res in resources) {
-            val merged = com.suzu.test.resource.KeywordUtils.mergeTags(res.keywords, appendRaw)
-            val normalized = com.suzu.test.resource.KeywordUtils.normalize(merged)
-            if (normalized != res.keywords) {
-                updateKeywords(res.id, normalized)
-                changedCount++
-            }
-        }
-        return changedCount
+    suspend fun replaceKeywords(id: Long, raw: String): String {
+        val normalized = KeywordUtils.normalize(raw)
+        updateKeywords(id, normalized)
+        return normalized
     }
 
     @androidx.room.Transaction
-    suspend fun batchRemoveKeywords(ids: List<Long>, removeRaw: String): Int {
-        if (ids.isEmpty() || removeRaw.isBlank()) return 0
-        val resources = getResourcesByIds(ids)
-        var changedCount = 0
-        for (res in resources) {
-            val remaining = com.suzu.test.resource.KeywordUtils.removeTags(res.keywords, removeRaw)
-            val normalized = com.suzu.test.resource.KeywordUtils.normalize(remaining)
-            if (normalized != res.keywords) {
-                updateKeywords(res.id, normalized)
-                changedCount++
-            }
-        }
-        return changedCount
-    }
+    suspend fun batchAppendKeywords(ids: List<Long>, appendRaw: String): Int =
+        editKeywords(ids, appendRaw, KeywordUtils::mergeTags)
+
+    @androidx.room.Transaction
+    suspend fun batchRemoveKeywords(ids: List<Long>, removeRaw: String): Int =
+        editKeywords(ids, removeRaw, KeywordUtils::removeTags)
 
     @Query("SELECT MIN(sort_order) FROM resources")
     suspend fun getMinSortOrder(): Int?
@@ -243,4 +232,21 @@ interface ResourceDao {
         ORDER BY r.sort_order ASC, r.id DESC
     """)
     fun getFilteredResourcesFlow(noKw: Int, noCat: Int, anim: Int, catId: Long): Flow<List<ResourceEntity>>
+}
+
+private suspend fun ResourceDao.editKeywords(
+    ids: List<Long>, input: String, edit: (String, String) -> String
+): Int {
+    if (input.isBlank()) return 0
+    var changed = 0
+    for (batch in ids.distinct().chunked(900)) {
+        for (row in getResourcesByIds(batch)) {
+            val keywords = edit(row.keywords, input)
+            if (keywords != row.keywords) {
+                updateKeywords(row.id, keywords)
+                changed++
+            }
+        }
+    }
+    return changed
 }

@@ -5,7 +5,6 @@ import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.view.LayoutInflater
 import android.view.ViewGroup
-import android.widget.EditText
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
@@ -18,13 +17,11 @@ import com.suzu.test.databinding.ActivityResourceDetailBinding
 import com.suzu.test.databinding.ItemDetailImageBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.SuzuDatabase
-import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.ui.components.CategoryRows
 import com.suzu.test.ui.components.CategoryRow
 import androidx.core.view.isVisible
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
-import com.suzu.test.resource.KeywordUtils
 import com.suzu.test.resource.delete.ResourceDeleteHelper
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -221,8 +218,7 @@ class ResourceDetailActivity : AppCompatActivity() {
                 if (currentPosition == position && dimensions != null) {
                     val (width, height) = dimensions
                     binding.tvMetaResolution.text = "尺寸: $width × $height"
-                    val updated = res.copy(width = width, height = height)
-                    items[position] = updated
+                    items[position] = items[position].copy(width = width, height = height)
                     withContext(Dispatchers.IO) {
                         database.resourceDao().updateDimensions(res.id, res.filename, width, height)
                     }
@@ -247,60 +243,22 @@ class ResourceDetailActivity : AppCompatActivity() {
     }
 
     private fun showEditKeywordsDialog(resource: ResourceEntity) {
-        val editText = EditText(this).apply {
-            setText(resource.keywords)
-            setSelection(text.length)
-            hint = "多个关键词用空格分隔"
-            setPadding(40, 30, 40, 30)
-        }
-
-        AlertDialog.Builder(this)
-            .setTitle("编辑关键词")
-            .setMessage("输入关键词（多个词用空格分隔）：")
-            .setView(editText)
-            .setPositiveButton("保存") { _, _ ->
-                val normalized = KeywordUtils.normalize(editText.text.toString())
-                lifecycleScope.launch {
-                    withContext(Dispatchers.IO) {
-                        database.resourceDao().updateKeywords(resource.id, normalized)
-                    }
-                    val updated = resource.copy(keywords = normalized)
-                    if (currentPosition in items.indices && items[currentPosition].id == resource.id) {
-                        items[currentPosition] = updated
-                        updateUIForPosition(currentPosition)
-                    }
-                    Toast.makeText(this@ResourceDetailActivity, "关键词已保存", Toast.LENGTH_SHORT).show()
-                }
+        editKeywords(resource) { normalized ->
+            val index = items.indexOfFirst { it.id == resource.id }
+            if (index >= 0) {
+                items[index] = items[index].copy(keywords = normalized)
+                if (index == currentPosition) updateUIForPosition(index)
             }
-            .setNegativeButton("取消", null)
-            .show()
+            Toast.makeText(this, "关键词已保存", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun showEditCategoriesDialog(resource: ResourceEntity) {
-        lifecycleScope.launch {
-            val allCats: List<CategoryEntity> = withContext(Dispatchers.IO) {
-                database.categoryDao().getAllCategories()
-            }
-            if (allCats.isEmpty()) {
-                Toast.makeText(this@ResourceDetailActivity, "暂无分组，请先在资源库创建分组", Toast.LENGTH_SHORT).show()
-                return@launch
-            }
-
-            val currentAssignedCatIds = withContext(Dispatchers.IO) {
-                database.resourceCategoryDao().getCategoryIdsByResourceId(resource.id).toSet()
-            }
-
-            CategoryRows.pickMany(this@ResourceDetailActivity, lifecycleScope, "归类表情", allCats, currentAssignedCatIds) {
-                saveCategoryChanges(resource.id, allCats, it)
-            }
-        }
-    }
-
-    private fun saveCategoryChanges(resourceId: Long, allCats: List<CategoryEntity>, chosen: Set<Long>) {
-        lifecycleScope.launch {
-            database.resourceCategoryDao().saveAssignments(resourceId, allCats, chosen)
+        editAssignments(resource.id, onEmpty = {
+            Toast.makeText(this, "暂无分组，请先在资源库创建分组", Toast.LENGTH_SHORT).show()
+        }) {
             updateUIForPosition(currentPosition)
-            Toast.makeText(this@ResourceDetailActivity, "分组设置已保存", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "分组设置已保存", Toast.LENGTH_SHORT).show()
         }
     }
 

@@ -9,6 +9,27 @@ internal data class SyncPlan(
     val receive: SyncAssets,
     val send: SyncAssets
 ) {
+    data class ResourceChanges(
+        val removed: List<String>,
+        val order: List<String>,
+        val updates: Map<String, SyncResource>
+    )
+
+    /** Only a locally present held key occupies a slot. Fill all other slots in target order. */
+    fun resourceChanges(localOrder: Collection<String>): ResourceChanges {
+        val updates = target.resources.associateBy { it.key }
+        val removed = localOrder.filter { it !in updates && it !in held }
+        val incoming = target.resources.iterator()
+        val order = buildList {
+            for (key in localOrder) {
+                if (key in held) add(key)
+                else if (incoming.hasNext()) add(incoming.next().key)
+            }
+            while (incoming.hasNext()) add(incoming.next().key)
+        }
+        return ResourceChanges(removed, order, updates)
+    }
+
     /** A failed transfer is not a deletion. Keep the local copy in its previous slot. */
     fun afterValidation(rejected: Set<String>, localRejected: Set<String>): SyncPlan {
         require(rejected.all { it in receive.keys || it in send.keys } && rejected.containsAll(localRejected)) {

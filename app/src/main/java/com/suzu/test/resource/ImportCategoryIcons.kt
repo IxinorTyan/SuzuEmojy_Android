@@ -14,7 +14,7 @@ internal object ImportCategoryIcons {
                 if (PackageIcons.isValid(context, database, category.iconPath)) return@withTransaction
                 val first = database.resourceCategoryDao()
                     .getThumbnailPreloadResources(categoryId, 1).firstOrNull() ?: return@withTransaction
-                categoryDao.updateCategory(category.copy(iconPath = "res:${first.id}"))
+                categoryDao.setIcon(categoryId, "res:${first.id}")
             }
         }
     }

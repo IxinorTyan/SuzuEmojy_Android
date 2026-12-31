@@ -4,7 +4,6 @@ import android.content.Context
 import android.net.Uri
 import androidx.room.withTransaction
 import com.suzu.test.db.SuzuDatabase
-import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.ResourceImportService
@@ -370,12 +369,11 @@ class ResourcePackageImportService(
             val categoryId = if (existing != null) {
                 val icon = icons[categoryName]
                 if (icon != null && !PackageIcons.isValid(context, database, existing.iconPath)) {
-                    categoryDao.updateCategory(existing.copy(iconPath = icon))
+                    categoryDao.setIcon(existing.id, icon)
                 }
                 existing.id
             } else {
-                val maxSort = categoryDao.getMaxSortOrder() ?: 0
-                categoryDao.insertCategory(CategoryEntity(name = categoryName, iconPath = icons[categoryName], sortOrder = maxSort + 1))
+                categoryDao.append(categoryName, icons[categoryName])
             }
 
             val now = System.currentTimeMillis()

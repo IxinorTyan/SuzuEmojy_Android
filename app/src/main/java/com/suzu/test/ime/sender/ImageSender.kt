@@ -3,7 +3,6 @@ package com.suzu.test.ime.sender
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ClipDescription
-import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
@@ -23,6 +22,7 @@ import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.StaticSendCache
 import com.suzu.test.share.SharePreferences
+import com.suzu.test.share.ShareTargets
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -82,60 +82,34 @@ class ImageSender(private val context: Context) {
         targetPkg: String,
         editorInfoPackage: String? = targetPkg,
         onSuccess: () -> Unit
-    ) {
-        actionExecutor.execute {
-            var prepared: PreparedResult? = null
-            try {
-                prepared = prepareValidatedUri(item, targetPkg, editorInfoPackage, "系统分享选择器")
-                val result = prepared
-                mainHandler.post {
-                    launchImageShare(
-                        prepared = result,
-                        record = result.diagnostic,
-                        targetPkg = targetPkg,
-                        useSystemChooser = true,
-                        onSuccess = onSuccess
-                    )
-                }
-            } catch (e: Exception) {
-                prepared?.diagnostic?.let {
-                    it.commandException = exceptionText(e)
-                    ImageSendDiagnostics.update(it)
-                }
-                TestLog.e(MODULE, "系统分享选择器准备异常: ${e.message}", e)
-            }
-        }
-    }
+    ) = prepareShare(item, targetPkg, editorInfoPackage, useSystemChooser = true, onSuccess)
 
-    /**
-     * Tim 部分版本对私有输入法命令会返回 accepted，但不会真正打开
-     * “发送给好友”页面，因此直接使用包定向的标准图片分享 Intent。
-     */
     fun executeDirectShare(
         item: ImageItem,
         targetPkg: String,
         editorInfoPackage: String? = targetPkg,
         onSuccess: () -> Unit
+    ) = prepareShare(item, targetPkg, editorInfoPackage, useSystemChooser = false, onSuccess)
+
+    private fun prepareShare(
+        item: ImageItem, targetPkg: String, editorInfoPackage: String?, useSystemChooser: Boolean,
+        onSuccess: () -> Unit
     ) {
+        val source = if (useSystemChooser) "系统分享选择器" else "标准图片分享"
         actionExecutor.execute {
             var prepared: PreparedResult? = null
             try {
-                prepared = prepareValidatedUri(item, targetPkg, editorInfoPackage, "标准图片分享")
+                prepared = prepareValidatedUri(item, targetPkg, editorInfoPackage, source)
                 val result = prepared
                 mainHandler.post {
-                    launchImageShare(
-                        prepared = result,
-                        record = result.diagnostic,
-                        targetPkg = targetPkg,
-                        onSuccess = onSuccess
-                    )
+                    launchImageShare(result, result.diagnostic, targetPkg, useSystemChooser, onSuccess)
                 }
             } catch (e: Exception) {
                 prepared?.diagnostic?.let {
                     it.commandException = exceptionText(e)
                     ImageSendDiagnostics.update(it)
                 }
-                TestLog.e(MODULE, "标准图片分享准备异常: ${e.message}", e)
+                TestLog.e(MODULE, "${source}准备异常: ${e.message}", e)
             }
         }
     }
@@ -442,26 +416,12 @@ class ImageSender(private val context: Context) {
         useSystemChooser: Boolean = false,
         onSuccess: () -> Unit
     ) {
-        val shareIntent = Intent(Intent.ACTION_SEND).apply {
-            type = prepared.mimeType
-            putExtra(Intent.EXTRA_STREAM, prepared.uri)
-            clipData = ClipData.newRawUri("suzu_image", prepared.uri)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-
+        val shareIntent = ShareTargets.imageIntent(prepared.uri, prepared.mimeType, "suzu_image")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             val packageManager = context.packageManager
-            val preferredComponent = preferredShareComponent(targetPkg)
-            val preferredIntent = preferredComponent?.let { component ->
-                Intent(shareIntent).apply { setComponent(component) }
-            }
-            val targetedIntent = when {
-                preferredIntent != null &&
-                    preferredIntent.resolveActivity(packageManager) != null -> preferredIntent
-                else -> Intent(shareIntent).apply { setPackage(targetPkg) }
-            }
-            val baseIntent = if (useSystemChooser) shareIntent else targetedIntent
+            val baseIntent = if (useSystemChooser) shareIntent
+                else ShareTargets.forwardingIntent(packageManager, shareIntent, targetPkg)
             val resolved = baseIntent.resolveActivity(packageManager)
                 ?: throw IllegalStateException("没有可处理图片分享的 Activity: $targetPkg")
             val launchIntent = if (useSystemChooser) {
@@ -506,25 +466,6 @@ class ImageSender(private val context: Context) {
             TestLog.e(MODULE, "[$record.eventId] 拉起目标应用好友分享入口失败: ${e.message}", e)
         }
     }
-
-    /**
-     * 目标应用的分享卡片入口不是 Android 公开 API，必须保留包定向 ACTION_SEND
-     * 作为兼容性兜底。显式入口可使常见版本直接进入“发送给朋友/好友”。
-     */
-    private fun preferredShareComponent(targetPkg: String): ComponentName? =
-        when (targetPkg) {
-            "com.tencent.mm" ->
-                ComponentName(targetPkg, "com.tencent.mm.ui.tools.ShareImgUI")
-            "com.tencent.mobileqq" ->
-                ComponentName(targetPkg, "com.tencent.mobileqq.activity.JumpActivity")
-            // Tim 的 JumpActivity 只是通用跳板，显式启动会停留在错误卡片。
-            // 让 Tim 自己按 ACTION_SEND 解析到正确的图片分享流程，
-            // 再由无障碍服务点击“发送给好友”。
-            "com.tencent.tim" -> null
-            "com.tencent.qqlite" ->
-                ComponentName(targetPkg, "com.tencent.qqlite.activity.JumpActivity")
-            else -> null
-        }
 
     private fun prepareValidatedUri(
         item: ImageItem,

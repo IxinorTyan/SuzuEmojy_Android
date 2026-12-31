@@ -233,7 +233,6 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
     suspend fun apply(device: String, peer: String, before: Capture, plan: SyncPlan, prepared: Prepared) = withContext(NonCancellable) {
         val target = plan.target
         val bindings = plan.bindings
-        val hold = plan.held
         val revision = plan.revision
         val removed = db.withTransaction {
             val current = read(device, peer)
@@ -248,7 +247,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
                 val next = targetsByLocal[id]
                 if (next == null) categories.deleteCategoryById(row.id)
                 else if (next.name != row.name)
-                    categories.updateCategory(row.copy(name = "__suzu_sync_${newId()}"))
+                    categories.rename(row.id, "__suzu_sync_${newId()}")
             }
             val localBindings = JSONObject()
             val ids = target.categories.mapIndexed { index, category ->
@@ -258,26 +257,19 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
                     else -> if (i.type == "text") "text:${i.value}" else prepared.icons.getValue(i.value)
                 }
                 val row = (previous ?: CategoryEntity(name = category.name)).copy(name = category.name, sortOrder = index, iconPath = icon)
-                val localId = if (previous == null) categories.insertCategory(row) else row.id.also { categories.updateCategory(row) }
+                val localId = if (previous == null) categories.insertCategory(row)
+                    else row.id.also { if (row != previous) categories.updateCategory(row) }
                 localBindings.put(localId.toString(), category.id)
                 category.id to localId
             }.toMap()
-            val keys = target.resources.map { it.key }.toSet() + hold
-            val deleting = current.resources.filterKeys { it !in keys }.values.toList()
+            val changes = plan.resourceChanges(current.resources.keys)
+            val deleting = changes.removed.map(current.resources::getValue)
             deleting.forEach { resources.deleteById(it.id) }
 
             val currentLinks = current.relations.groupBy { it.resourceId }
             val nextSort = current.relations.groupBy { it.categoryId }.mapValues { (_, rows) -> rows.maxOf { it.sortOrder } }.toMutableMap()
-            val ordered = target.resources.iterator()
-            val slots = buildList {
-                for ((key, _) in current.resources) {
-                    if (key in hold) add(key to null)
-                    else if (ordered.hasNext()) { val row = ordered.next(); add(row.key to row) }
-                }
-                while (ordered.hasNext()) { val row = ordered.next(); add(row.key to row) }
-            }
-            for ((index, slot) in slots.withIndex()) {
-                val (key, item) = slot
+            for ((index, key) in changes.order.withIndex()) {
+                val item = changes.updates[key]
                 if (item == null) {
                     val old = current.resources.getValue(key)
                     if (old.sortOrder != index) resources.updateSortOrder(old.id, index)
