@@ -11,6 +11,7 @@ import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.sync.SyncAssets
 import com.suzu.test.resource.sync.SyncFileRecovery
+import com.suzu.test.resource.sync.SyncMerge
 import com.suzu.test.resource.sync.SyncPlan
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
@@ -33,6 +34,55 @@ class SyncRecoveryTest {
     private val revision = "b".repeat(32)
     private val peer = "a".repeat(32)
     private val database = "sync-restart-test.db"
+
+    @Test fun twoAndroidLibrariesCanMergeAndApplyWithoutWindows() = runBlocking {
+        root.mkdirs()
+        val remote = object : ContextWrapper(app) {
+            override fun getFilesDir() = File(root, "remote").apply { mkdirs() }
+        }
+        val first = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        val second = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        try {
+            val left = AndroidSyncLibrary(context, first)
+            val right = AndroidSyncLibrary(remote, second)
+            val a = left.device()
+            val b = right.device()
+            val red = ResourceImportService(context, first).import(png(Color.RED))
+            val blue = ResourceImportService(remote, second).import(png(Color.BLUE))
+            val groupA = first.categoryDao().append("colors")
+            val groupB = second.categoryDao().append("colors", "text:🎨")
+            first.resourceCategoryDao().addResourcesToCategoryBatch(listOf(red.resourceId), groupA)
+            second.resourceCategoryDao().addResourcesToCategoryBatch(listOf(blue.resourceId), groupB)
+            val local = left.capture(a, b)
+            val other = right.capture(b, a)
+            val merge = SyncMerge.reconcile(null, local.library, other.library, revision)
+            val toLeft = File(root, "to-left.zip")
+            val toRight = File(root, "to-right.zip")
+            right.files.export(other, toLeft, merge.other.send, true)
+            left.files.export(local, toRight, merge.preferred.send, true)
+            left.files.withPrepared(local.icons, merge.preferred, toLeft, true) { x ->
+                right.files.withPrepared(other.icons, merge.other, toRight, true) { y ->
+                    left.apply(local, merge.preferred, x)
+                    right.apply(other, merge.other, y)
+                }
+            }
+            val common = merge.preferred.target
+            val after = left.capture(a, b)
+            val afterOther = right.capture(b, a)
+            assertEquals(common, after.library)
+            assertEquals(common, afterOther.library)
+            assertEquals(revision, after.revision)
+            assertEquals(revision, afterOther.revision)
+            assertEquals(groupB, afterOther.categories.values.single().id)
+            val repeated = SyncMerge.reconcile(common, after.library, afterOther.library, "c".repeat(32))
+            assertTrue(repeated.conflicts.isEmpty())
+            assertTrue(!repeated.preferred.send.any && !repeated.other.send.any)
+        } finally {
+            first.close()
+            second.close()
+            root.deleteRecursively()
+        }
+    }
 
     @Test fun returningToEarlierIconReusesCommittedFile() = runBlocking {
         root.mkdirs()

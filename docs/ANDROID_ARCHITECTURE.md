@@ -54,6 +54,9 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - 图库页和详情页都通过 `ResourceCategoryDao.saveAssignments` 保存选择。事务只处理弹窗列出的分组，保留弹窗打开后由其他入口新增的分组。批量归类和普通导入共用 `addResourcesToCategoryBatch`，已有关联不重写，计数只包含新增关联。
 - 分组展示、预加载、导出和同步沿用资源的全局顺序（`resources.sort_order ASC, id DESC`）。旧关系排序值只为兼容保留。用两条排序值为 10、20 的关系测试：原图库页、详情页、批量分别写入 21、9、9，三者展示和清单相同；统一后均写入 9。调整显示顺序请使用 `ResourceDao`。恢复旧包、保序包和局域网合并仍按各自格式写入关系。
 - `resource/sync` 中的 `SyncKey` 统一 PNG 像素和 GIF 原文件标识；`SyncLibrary` 表达有序清单，`SyncAssets` 计算缺失图片和图标，`SyncPlan` 校验目标分组映射、待传资源和跳过项。跳过的图片不算删除。局域网仍由 Windows 根据共同版本三方合并，冲突按原规则由电脑裁决。
+- `SyncMerge.reconcile` 从共同清单（首次为 null）和两端当前清单计算两份 `SyncPlan`，同时列出图片或分组删除与编辑、名称、图标、重名和顺序冲突。调用方指定优先端，独立增删的关键词与归类按集合合并。计算不读写数据库、文件或网络。当前局域网只下发合并结果，没有三份输入，不在手机上再次合并。
+- 传入两端跳过键的并集 `held`，来源不完整时用 `incomplete` 延后单边分组删除。校验后以双方确认的计划调用 `nextBaseline(previous)`，为跳过项保留原有记录。下轮用这份历史清单并传入上轮的 `previouslyHeld`，避免将恢复项的本地位置误判为共同排序。历史清单不用于发包，安卓现有局域网仍只持久化版本和映射。
+- `SyncMergeTest` 覆盖优先端互换、同名分组映射、关键词、排序、损坏恢复与 35,000 条上限；`SyncRecoveryTest#twoAndroidLibrariesCanMergeAndApplyWithoutWindows` 使用两个独立的 Room 图库双向打包、提交、再次对账。
 - `LanReconciliation` 负责消息和传输；`SyncPlan.resourceChanges` 根据本地顺序和已校验清单决定删除、保留和最终排列，独立于文件和 Room。
 - `resource/sync/AndroidSyncLibrary` 生成清单后，增量 ZIP 从同一快照取所需原图、分组关系和图标，保留 v1 分组引用序号。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。手动导出仍以实时图库为准。
 - `SyncFileCheck` 每次同步首次读取全部传输原图。只在本轮内复用已通过校验、且校验前后文件状态稳定的结果。提交前核对设备号、inode、大小、mtime 和 ctime；刚写入、校验失败或状态改变的文件重新检查。图标单独校验。文件校验在 Room 写事务外，提交事务内重新比对分组、资源、关联和保留原图记录，沿用最新使用次数与时间。

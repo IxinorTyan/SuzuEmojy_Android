@@ -30,9 +30,13 @@ internal data class SyncLibrary(val categories: List<SyncCategory>, val resource
     fun json() = JSONObject().put("categories", JSONArray(categories.map { it.json() }))
         .put("resources", JSONArray(resources.map { it.json() }))
 
-    fun validate(): SyncLibrary {
+    fun validate(): SyncLibrary = validateHistory(emptySet())
+
+    /** Only the history can carry extra, previously held rows. Validate their contents too. */
+    fun validateHistory(previouslyHeld: Set<String>): SyncLibrary {
         val ids = categories.map { it.id }.toSet()
-        require(categories.size <= 10_000 && resources.size <= 35_000 &&
+        require(categories.size <= 10_000 && (resources.size <= 35_000 ||
+            resources.count { it.key !in previouslyHeld } <= 35_000) &&
             ids.size == categories.size && categories.map { it.name }.toSet().size == categories.size &&
             resources.map { it.key }.toSet().size == resources.size) { "同步清单无效。" }
         require(categories.all { c ->
