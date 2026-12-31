@@ -8,6 +8,7 @@ import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.sync.SyncKey
+import com.suzu.test.resource.sync.SyncBaseline
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -131,7 +132,7 @@ internal class LibraryRefurbish(
                     val wire = WireOriginals.PREFIX + row.id
                     val original = readState(db, wire)
                     val keepKey = key != row.key && (
-                        (next != null && db.exists("SELECT 1 FROM lan_sync_state WHERE `key` LIKE 'revision:%'")) ||
+                        (next != null && db.exists("SELECT 1 FROM lan_sync_state WHERE `key` LIKE '${SyncBaseline.REVISION_PREFIX}%'")) ||
                         db.exists("SELECT 1 FROM resources WHERE sync_key = ?", arrayOf(key)))
                     Files.move(temp.toPath(), File(resources, name).toPath(), StandardCopyOption.ATOMIC_MOVE)
                     db.execSQL("""UPDATE resources SET filename = ?, format = ?, is_animated = ?, sync_key = ?,

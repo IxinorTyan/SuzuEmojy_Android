@@ -35,21 +35,19 @@ object PackageIcons {
             } ?: false
         }
 
-    suspend fun pack(context: Context, database: SuzuDatabase, value: String?, assets: MutableMap<String, ByteArray>,
-                     wantedAssets: Set<String>? = null): JSONObject? {
+    suspend fun pack(value: String?, assets: MutableMap<String, ByteArray>, source: suspend () -> File?): JSONObject? {
         when (val icon = CategoryIconResolver.resolve(value)) {
             is CategoryIconResult.Default -> return null
             is CategoryIconResult.Text -> return JSONObject().put("type", "text").put("text", icon.content)
             else -> Unit
         }
-        val file = sourceFile(context, database, value) ?: error("图标源文件不存在")
+        val file = source() ?: return null
         val bytes = file.readBytes()
         validateImage(bytes)
         val suffix = file.extension.lowercase()
         require(suffix in setOf("png", "gif", "jpg", "jpeg", "webp", "bmp")) { "不支持的图标格式" }
         val hash = sha256(bytes)
         val path = "icons/$hash.$suffix"
-        if (wantedAssets != null && path !in wantedAssets) return null
         assets[path] = bytes
         return JSONObject().put("type", "image").put("asset_path", path)
             .put("asset_size", bytes.size).put("asset_sha256", hash)

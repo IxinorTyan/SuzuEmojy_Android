@@ -52,13 +52,13 @@ class SyncRecoveryTest {
             val paths = listOf(a, b, a).mapIndexed { index, id ->
                 source.categoryDao().setIcon(group, "res:$id")
                 val before = library.capture(device, peer)
-                val target = other.capture(peer, device).library
-                val plan = SyncPlan.create(before.library, emptySet(), index.toString().repeat(32), target,
+                val outgoing = other.capture(peer, device)
+                val plan = SyncPlan.create(before.library, emptySet(), index.toString().repeat(32), outgoing.library,
                     before.categories.keys.associateWith { it }, emptySet(), SyncAssets(emptySet(), emptySet()))
                 val zip = File(root, "incoming-$index.zip")
-                other.files.export(zip, plan.receive, true)
+                other.files.export(outgoing, zip, plan.receive, true)
                 library.files.withPrepared(before.icons, plan, zip, true) {
-                    library.apply(device, peer, before, plan, it)
+                    library.apply(before, plan, it)
                 }
                 db.categoryDao().getAllCategories().single().iconPath
             }
@@ -153,10 +153,11 @@ class SyncRecoveryTest {
             val other = AndroidSyncLibrary(remote, source)
             val device = library.device()
             val before = library.capture(device, peer)
-            val plan = SyncPlan.create(before.library, emptySet(), revision, other.capture(peer, device).library,
+            val outgoing = other.capture(peer, device)
+            val plan = SyncPlan.create(before.library, emptySet(), revision, outgoing.library,
                 emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
             val zip = File(root, "incoming.zip")
-            other.files.export(zip, plan.receive, true)
+            other.files.export(outgoing, zip, plan.receive, true)
             library.files.withPrepared(before.icons, plan, zip, true) { staged ->
                 assertEquals(1, staged.resources.size)
                 SyncFileRecovery(root, db).recover()
@@ -167,7 +168,7 @@ class SyncRecoveryTest {
                 }
                 // Simulate unavailable storage after Room commits, before retirement.
                 if (phase == "afterCommitted") File(root, "lan-sync-trash").writeText("blocked")
-                library.apply(device, peer, before, plan, staged)
+                library.apply(before, plan, staged)
             }
         } finally {
             source.close()

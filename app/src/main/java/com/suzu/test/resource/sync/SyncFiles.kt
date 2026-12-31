@@ -4,6 +4,7 @@ import android.content.Context
 import android.graphics.BitmapFactory
 import android.net.Uri
 import com.suzu.test.db.SuzuDatabase
+import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.ResourceImportService
@@ -18,31 +19,27 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
-import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipFile
+
+internal class SyncExport(
+    val assets: SyncAssets, val categories: List<CategoryEntity>, val resources: List<ResourceEntity>,
+    val memberships: Map<Long, List<Int>>, val images: Map<Long, File>
+)
 
 /** Owns ZIP validation, staged files and retirement of deleted resources. */
 internal class SyncFiles(private val context: Context, private val db: SuzuDatabase) {
     private val resourceDir = File(context.filesDir, "resources")
     val recovery = SyncFileRecovery(context.filesDir, db)
 
-    suspend fun skipped(rows: Collection<ResourceEntity>, originals: Map<Long, String>): Set<String> {
-        return rows.toList().mapSyncFiles { resource ->
-            val job = currentCoroutineContext()
-            job.ensureActive()
+    suspend fun checkAssets(rows: Collection<ResourceEntity>, originals: Map<Long, String>): List<SyncFileCheck> =
+        rows.toList().mapSyncFiles { resource ->
             val asset = WireOriginals.asset(resource, originals)
-            val file = resourceFile(asset.filename)
-            val valid = try {
-                file.isFile && file.length() > 0 && file.length() == asset.byteSize &&
-                    file.inputStream().buffered().use { ResourceHasher.fileMd5(it, job::ensureActive) } == asset.fileMd5
-            } catch (_: IOException) { false }
-            resource.syncKey.takeUnless { valid }
-        }.filterNotNullTo(linkedSetOf())
-    }
+            SyncFileCheck.capture(resourceFile(asset.filename), asset)
+        }
 
-    suspend fun export(file: File, send: SyncAssets, streaming: Boolean) {
-        ResourcePackageExportService(context, db).exportForSync(Uri.fromFile(file), send, streaming)
+    suspend fun export(before: AndroidSyncLibrary.Capture, file: File, send: SyncAssets, streaming: Boolean) {
+        ResourcePackageExportService(context, db).exportForSync(Uri.fromFile(file), before.select(send), streaming)
         ZipFile(file).use { ReceivedPackageValidation.checkEntries(it, if (streaming) Long.MAX_VALUE else null) }
     }
 

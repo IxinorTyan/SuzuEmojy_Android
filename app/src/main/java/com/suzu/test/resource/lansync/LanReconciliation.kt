@@ -50,7 +50,7 @@ internal class LanReconciliation(private val library: AndroidSyncLibrary, privat
                 outbound = file
                 if (!receive.any) report("正在打包要同步的资源…", null)
                 async(Dispatchers.IO) { runCatching {
-                    library.files.export(file, send, streaming)
+                    library.files.export(before, file, send, streaming)
                     file
                 } }
             } else null
@@ -85,7 +85,7 @@ internal class LanReconciliation(private val library: AndroidSyncLibrary, privat
                 if (!client.readDecision()) throw IOException("电脑未能应用同步，手机图库未更改。")
                 report("正在应用同步…", null)
                 try {
-                    library.apply(device, peer, before, approved, prepared)
+                    library.apply(before, approved, prepared)
                 } catch (e: Exception) {
                     runCatching { client.writeStatus(0) }
                     throw IOException("电脑已应用，手机未能应用；可重新同步。${e.message.orEmpty()}", e)

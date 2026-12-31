@@ -13,7 +13,6 @@ import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.WireOriginals
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
-import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.util.UUID
@@ -28,24 +27,39 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
     private val whitespace = Regex("[\\u0009-\\u000D\\u0085\\p{Z}]+")
 
     internal class Capture(
-        val rows: Rows, val library: SyncLibrary, val icons: Map<String, File>, val skipped: Set<String>
+        val rows: Rows, val library: SyncLibrary, val icons: Map<String, File>, val skipped: Set<String>,
+        val checks: Map<String, SyncFileCheck>
     ) {
-        val revision get() = rows.revision
+        val revision get() = rows.baseline.revision
         val categories get() = rows.categories
+
+        fun select(send: SyncAssets): SyncExport {
+            val refs = categories.values.mapIndexed { index, row -> row.id to index + 1 }.toMap()
+            val selected = send.keys.map { key -> checks.getValue(key).asset }
+            val memberships = selected.associate { resource ->
+                resource.id to rows.links[resource.id].orEmpty().map { refs.getValue(it.categoryId) }
+            }
+            val images = library.categories.mapNotNull { category ->
+                val icon = category.icon ?: return@mapNotNull null
+                if (icon.type != "image" || icon.value !in send.icons) return@mapNotNull null
+                categories.getValue(category.id).id to icons.getValue(icon.value)
+            }.toMap()
+            return SyncExport(send, categories.values.toList(), selected, memberships, images)
+        }
     }
 
     suspend fun device(): String = db.withTransaction {
-        state.read("device") ?: newId().also { put("device", it) }
+        state.read("device") ?: newId().also { state.write(LanSyncStateEntity("device", it)) }
     }
 
     internal class Rows(
-        val revision: String?, val categories: Map<String, CategoryEntity>,
+        val baseline: SyncBaseline, val categories: Map<String, CategoryEntity>,
         val resources: Map<String, ResourceEntity>,
-        val links: List<ResourceCategoryEntity>, val originals: Map<Long, String>
+        val links: Map<Long, List<ResourceCategoryEntity>>, val originals: Map<Long, String>
     ) {
         // Order is determined by sortOrder and id. Only local usage may change during verification.
         fun matches(before: Rows): Boolean =
-            revision == before.revision && categories == before.categories && links == before.links &&
+            baseline == before.baseline && categories == before.categories && links == before.links &&
                 originals == before.originals && resources.size == before.resources.size &&
                 resources.all { (key, row) ->
                     val old = before.resources[key] ?: return@all false
@@ -58,16 +72,13 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
         snapshot(db.withTransaction { readRows(device, peer) })
 
     private suspend fun readRows(device: String, peer: String): Rows {
-        val revision = state.read("revision:$peer")
-        val bindings = state.read("bindings:$peer")?.let(::JSONObject)
+        val baseline = SyncBaseline.read(state, device, peer)
         val categoryRows = linkedMapOf<String, CategoryEntity>()
         for (category in categories.getAllCategories()) {
-            val id = bindings?.optString(category.id.toString())?.takeIf(String::isNotBlank)
-                ?: PackageIcons.sha256("$device:${category.id}".toByteArray()).take(32)
-            categoryRows[id] = category
+            categoryRows[baseline.categoryId(category.id)] = category
         }
-        return Rows(revision, categoryRows, resources.getAllResourcesOrderedList().associateBy { it.syncKey },
-            relations.getAllRelationsForSync(), WireOriginals.read(db))
+        return Rows(baseline, categoryRows, resources.getAllResourcesOrderedList().associateBy { it.syncKey },
+            relations.getAllRelationsForSync().groupBy { it.resourceId }, WireOriginals.read(db))
     }
 
     private suspend fun portableCategories(rows: Rows, iconFiles: MutableMap<String, File>? = null): List<SyncCategory> {
@@ -92,31 +103,30 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
         val iconFiles = mutableMapOf<String, File>()
         val portableCategories = portableCategories(rows, iconFiles)
         val ids = rows.categories.entries.associate { it.value.id to it.key }
-        val byResource = rows.links.groupBy { it.resourceId }
-        val skipped = files.skipped(rows.resources.values, rows.originals)
+        val checks = files.checkAssets(rows.resources.values, rows.originals)
+        val skipped = checks.mapNotNullTo(linkedSetOf()) { if (it.valid) null else it.asset.syncKey }
         val portableResources = rows.resources.values.mapNotNull { resource ->
             if (resource.syncKey in skipped) return@mapNotNull null
             val tags = whitespace.split(resource.keywords).filter(String::isNotEmpty).distinct().sorted()
-            SyncResource(resource.syncKey, tags, byResource[resource.id].orEmpty().map { ids.getValue(it.categoryId) }.sorted())
+            SyncResource(resource.syncKey, tags, rows.links[resource.id].orEmpty().map { ids.getValue(it.categoryId) }.sorted())
         }
-        return Capture(rows, SyncLibrary(portableCategories, portableResources).validate(), iconFiles, skipped)
+        return Capture(rows, SyncLibrary(portableCategories, portableResources).validate(), iconFiles, skipped,
+            checks.associateBy { it.asset.syncKey })
     }
 
-    suspend fun apply(device: String, peer: String, before: Capture, plan: SyncPlan, prepared: SyncFiles.Prepared) = withContext(NonCancellable) {
-        // Hash the captured files without blocking the writer. Re-read all backing rows
+    suspend fun apply(before: Capture, plan: SyncPlan, prepared: SyncFiles.Prepared) = withContext(NonCancellable) {
+        // Recheck the captured files without blocking the writer. Re-read all backing rows
         // under the write lock before using the plan, including retained wire originals.
         if (portableCategories(before.rows) != before.library.categories ||
-            files.skipped(before.rows.resources.values, before.rows.originals) != before.skipped) conflict()
+            before.checks.values.toList().mapSyncFiles { it.stillMatches() }.any { !it }) conflict()
         files.discardRejected(prepared, plan)
         val retirements = db.withTransaction {
-            val current = readRows(device, peer)
+            val baseline = before.rows.baseline
+            val current = readRows(baseline.device, baseline.peer)
             if (!current.matches(before.rows)) conflict()
             val ids = applyCategories(current, plan, prepared.icons)
             val deleting = applyResources(current, plan, prepared.resources, ids)
-            val localBindings = JSONObject()
-            ids.forEach { (id, localId) -> localBindings.put(localId.toString(), id) }
-            put("bindings:$peer", localBindings.toString())
-            put("revision:$peer", plan.revision)
+            baseline.commit(state, plan.revision, ids)
             prepared.stage?.let { files.recovery.finish(it) }
             files.recovery.recordRetirements(plan.revision, deleting.map { it.filename })
         }
@@ -158,8 +168,10 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
         val deleting = changes.removed.map(current.resources::getValue)
         deleting.forEach { resources.deleteById(it.id) }
 
-        val currentLinks = current.links.groupBy { it.resourceId }
-        val nextSort = current.links.groupBy { it.categoryId }.mapValues { (_, rows) -> rows.maxOf { it.sortOrder } }.toMutableMap()
+        val nextSort = mutableMapOf<Long, Int>()
+        for (links in current.links.values) for (link in links) {
+            nextSort[link.categoryId] = maxOf(nextSort[link.categoryId] ?: link.sortOrder, link.sortOrder)
+        }
         for ((index, key) in changes.order.withIndex()) {
             val item = changes.updates[key]
             if (item == null) {
@@ -171,7 +183,7 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
             val row = (old ?: additions.getValue(item.key)).copy(sortOrder = index, keywords = item.keywords.joinToString(" "))
             val id = if (old == null) resources.insert(row) else old.id.also { if (row != old) resources.update(row) }
             val wanted = item.categories.map(ids::getValue).toSet()
-            val existing = currentLinks[id].orEmpty().map { it.categoryId }.toSet()
+            val existing = current.links[id].orEmpty().map { it.categoryId }.toSet()
             for (category in existing - wanted) relations.removeResourceFromCategory(id, category)
             for (category in wanted - existing) {
                 val sort = (nextSort[category] ?: -1) + 1
@@ -181,8 +193,6 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
         }
         return deleting
     }
-
-    private suspend fun put(key: String, value: String) = state.write(LanSyncStateEntity(key, value))
 
     private fun newId() = UUID.randomUUID().toString().replace("-", "")
 }

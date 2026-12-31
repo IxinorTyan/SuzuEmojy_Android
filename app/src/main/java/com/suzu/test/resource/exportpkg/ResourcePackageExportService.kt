@@ -4,19 +4,19 @@ import android.content.Context
 import android.net.Uri
 import com.suzu.test.BuildConfig
 import com.suzu.test.db.SuzuDatabase
-import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.sync.mapSyncFiles
-import com.suzu.test.resource.sync.SyncAssets
+import com.suzu.test.resource.sync.SyncExport
 import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.zip.ZipEntry
@@ -61,12 +61,12 @@ class ResourcePackageExportService(
         onProgress: ((PackageExportProgress) -> Unit)? = null
     ): PackageExportSummary = export(targetUri, packageName, selectedCategoryIds, exportScope, null, false, onProgress)
 
-    internal suspend fun exportForSync(targetUri: Uri, assets: SyncAssets, streaming: Boolean): PackageExportSummary =
-        export(targetUri, "SuzuEmojy", emptyList(), PackageExportScope.ALL, assets, streaming, null)
+    internal suspend fun exportForSync(targetUri: Uri, snapshot: SyncExport, streaming: Boolean): PackageExportSummary =
+        export(targetUri, "SuzuEmojy", emptyList(), PackageExportScope.ALL, snapshot, streaming, null)
 
     private suspend fun export(
         targetUri: Uri, packageName: String, selectedCategoryIds: List<Long>, exportScope: PackageExportScope,
-        syncAssets: SyncAssets?, streaming: Boolean, onProgress: ((PackageExportProgress) -> Unit)?
+        snapshot: SyncExport?, streaming: Boolean, onProgress: ((PackageExportProgress) -> Unit)?
     ): PackageExportSummary {
         val packageBaseName = normalizePackageName(packageName)
         val exportAll = exportScope == PackageExportScope.ALL
@@ -76,19 +76,20 @@ class ResourcePackageExportService(
         val categoryDao = database.categoryDao()
         val relationDao = database.resourceCategoryDao()
 
-        val allCategories = categoryDao.getAllCategories()
+        val syncAssets = snapshot?.assets
+        val allCategories = snapshot?.categories ?: categoryDao.getAllCategories()
         val exportCategories = if (exportAll) {
             allCategories
         } else {
             val selected = selectedCategoryIds.toSet()
             allCategories.filter { it.id in selected }
         }
-        val categoryIdToRef = exportCategories.mapIndexed { index, category ->
+        val categoryIdToRef = if (snapshot != null) emptyMap() else exportCategories.mapIndexed { index, category ->
             category.id to (index + 1)
         }.toMap()
         val preserveOrder = syncAssets == null
-        val categoryMemberships = if (preserveOrder) mutableMapOf<Long, MutableList<Int>>() else null
-        if (exportAll && categoryMemberships != null) {
+        val categoryMemberships = mutableMapOf<Long, MutableList<Int>>()
+        if (exportAll && preserveOrder) {
             relationDao.getAllRelationsForSync().forEach { relation ->
                 val ref = categoryIdToRef[relation.categoryId] ?: return@forEach
                 categoryMemberships.getOrPut(relation.resourceId) { mutableListOf() }.add(ref)
@@ -100,7 +101,9 @@ class ResourcePackageExportService(
         var totalAssetBytes = 0L
         var relationsCount = 0
 
-        val resources = if (exportAll) {
+        val resources = if (snapshot != null) {
+            snapshot.resources
+        } else if (exportAll) {
             resourceDao.getAllResourcesOrderedList()
         } else {
             val dedup = linkedMapOf<Long, ResourceEntity>()
@@ -108,28 +111,26 @@ class ResourcePackageExportService(
                 val ref = categoryIdToRef.getValue(category.id)
                 relationDao.getResourcesForCategoryList(category.id).forEach { resource ->
                     dedup.putIfAbsent(resource.id, resource)
-                    categoryMemberships?.getOrPut(resource.id) { mutableListOf() }?.add(ref)
+                    categoryMemberships.getOrPut(resource.id) { mutableListOf() }.add(ref)
                 }
             }
             dedup.values.sortedWith(compareBy<ResourceEntity> { it.sortOrder }.thenByDescending { it.id })
         }
 
-        val originals = WireOriginals.read(database)
-        val selectedResources = resources.filter { syncAssets == null || it.syncKey in syncAssets.keys }
-            .map { WireOriginals.asset(it, originals) }
+        val memberships = snapshot?.memberships ?: categoryMemberships
+        val selectedResources = if (snapshot != null) resources else {
+            val originals = WireOriginals.read(database)
+            resources.map { WireOriginals.asset(it, originals) }
+        }
         val totalResourcesCount = selectedResources.size
         val parallel = if (streaming) selectedResources.mapSyncFiles { resource ->
-            packResource(resource, resourcesDir, categoryIdToRef, relationDao, categoryMemberships)
+            packResource(resource, resourcesDir, memberships[resource.id].orEmpty())
         } else null
         selectedResources.forEachIndexed { index, resource ->
             currentCoroutineContext().ensureActive()
             onProgress?.invoke(PackageExportProgress(PackageExportStage.PACKING, index, totalResourcesCount, resource.filename))
             val packed = if (parallel != null) parallel[index] else packResource(
-                resource = resource,
-                resourcesDir = resourcesDir,
-                categoryIdToRef = categoryIdToRef,
-                relationDao = relationDao,
-                categoryMemberships = categoryMemberships
+                resource, resourcesDir, memberships[resource.id].orEmpty()
             )
             if (packed == null) {
                 skipped.add(
@@ -152,7 +153,10 @@ class ResourcePackageExportService(
                 currentCoroutineContext().ensureActive()
                 val icon = try {
                     if (syncAssets != null && syncAssets.icons.isEmpty()) null
-                    else PackageIcons.pack(context, database, category.iconPath, iconAssets, syncAssets?.icons)
+                    else PackageIcons.pack(category.iconPath, iconAssets) {
+                        if (snapshot != null) snapshot.images[category.id]
+                        else PackageIcons.sourceFile(context, database, category.iconPath) ?: error("图标源文件不存在")
+                    }
                 } catch (e: kotlinx.coroutines.CancellationException) {
                     throw e
                 } catch (e: Exception) {
@@ -250,31 +254,25 @@ class ResourcePackageExportService(
     private suspend fun packResource(
         resource: ResourceEntity,
         resourcesDir: File,
-        categoryIdToRef: Map<Long, Int>,
-        relationDao: com.suzu.test.db.dao.ResourceCategoryDao,
-        categoryMemberships: Map<Long, List<Int>>?
+        categoryRefs: List<Int>
     ): ExportedResource? {
+        currentCoroutineContext().ensureActive()
         val sourceFile = File(resourcesDir, resource.filename)
         if (!sourceFile.exists() || !sourceFile.isFile) return null
 
         val fileSize = sourceFile.length()
         if (fileSize <= 0) return null
 
-        val assetSha256 = runCatching { streamSha256Hex(sourceFile) }.getOrNull() ?: return null
+        val assetSha256 = streamDigestHex("SHA-256", sourceFile) ?: return null
 
         val syncKey = resource.syncKey.ifBlank {
             if (resource.isAnimated) {
-                val fileMd5 = runCatching { streamMd5Hex(sourceFile) }.getOrNull() ?: return null
+                val fileMd5 = streamDigestHex("MD5", sourceFile) ?: return null
                 SyncKey.gif(fileMd5)
             } else {
                 SyncKey.png(resource.pixelMd5.orEmpty())
             }
         }
-
-        val categoryRefs = if (categoryMemberships != null) categoryMemberships[resource.id].orEmpty()
-        else relationDao.getCategoryIdsByResourceId(resource.id)
-            .mapNotNull { categoryId -> categoryIdToRef[categoryId] }
-            .distinct()
 
         return ExportedResource(
             syncKey = syncKey,
@@ -353,22 +351,21 @@ class ResourcePackageExportService(
         zip.closeEntry()
     }
 
-    private fun streamMd5Hex(file: File): String = streamDigestHex("MD5", file)
-
-    private fun streamSha256Hex(file: File): String = streamDigestHex("SHA-256", file)
-
-    private fun streamDigestHex(algorithm: String, file: File): String {
+    private suspend fun streamDigestHex(algorithm: String, file: File): String? = try {
+        val job = currentCoroutineContext()
         val digest = MessageDigest.getInstance(algorithm)
         file.inputStream().use { input ->
             val buffer = ByteArray(8192)
-            var bytesRead = input.read(buffer)
-            while (bytesRead != -1) {
+            while (true) {
+                job.ensureActive()
+                val bytesRead = input.read(buffer)
+                if (bytesRead == -1) break
                 digest.update(buffer, 0, bytesRead)
-                bytesRead = input.read(buffer)
             }
         }
-        val bytes = digest.digest()
-        return bytes.joinToString("") { "%02x".format(it) }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    } catch (_: IOException) {
+        null
     }
 
     private fun assetPathFor(resource: ResourceEntity): String {

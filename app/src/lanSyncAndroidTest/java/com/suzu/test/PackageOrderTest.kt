@@ -4,6 +4,7 @@ import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
+import android.os.FileObserver
 import androidx.room.Room
 import androidx.room.withTransaction
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -34,10 +35,171 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.zip.ZipFile
+import org.json.JSONObject
 
 @RunWith(AndroidJUnit4::class)
 class PackageOrderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun incrementalZipUsesCapturedMembershipsAndIconsWithoutQueries() = runBlocking {
+        val queries = java.util.concurrent.ConcurrentLinkedQueue<String>()
+        val db = Room.inMemoryDatabaseBuilder(context, SuzuDatabase::class.java)
+            .setQueryCallback({ sql, _ ->
+                // Room checks invalidations asynchronously after the preceding edits.
+                if (sql.startsWith("SELECT", true) && "room_table_modification_log" !in sql) queries.add(sql)
+            }, { it.run() })
+            .build()
+        val root = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val local = object : ContextWrapper(context) { override fun getFilesDir() = root }
+        try {
+            val importer = ResourceImportService(local, db)
+            val red = importer.import(png(Color.RED))
+            val blue = importer.import(png(Color.BLUE))
+            val groups = db.categoryDao()
+            groups.append("red", "res:${red.resourceId}")
+            val second = groups.append("blue", "res:${blue.resourceId}")
+            db.resourceCategoryDao().addResourcesToCategoryBatch(listOf(red.resourceId), second)
+            val library = AndroidSyncLibrary(local, db)
+            val before = library.capture(library.device(), "2".repeat(32))
+            val icon = before.library.categories.last().icon!!.value
+            db.resourceCategoryDao().removeResourceFromCategory(red.resourceId, second)
+            groups.rename(second, "renamed")
+            queries.clear()
+            val file = File(root, "delta.zip")
+            library.files.export(before, file, SyncAssets(setOf(red.syncKey), setOf(icon)), true)
+            assertEquals(emptyList<String>(), queries.toList())
+            ZipFile(file).use { zip ->
+                val catalog = zip.getInputStream(zip.getEntry("catalog.json")).bufferedReader().use { JSONObject(it.readText()) }
+                val images = catalog.getJSONArray("resources")
+                assertEquals(1, images.length())
+                assertEquals(red.syncKey, images.getJSONObject(0).getString("sync_key"))
+                assertEquals("[2]", images.getJSONObject(0).getJSONArray("category_refs").toString())
+                val categories = catalog.getJSONArray("categories")
+                assertEquals(true, categories.getJSONObject(0).isNull("icon"))
+                assertEquals("blue", categories.getJSONObject(1).getString("name"))
+                assertEquals(icon, categories.getJSONObject(1).getJSONObject("icon").getString("asset_path"))
+            }
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun staleCaptureCannotOverwritePeerRevisionOrBindings() = runBlocking {
+        val db = newLibrary()
+        try {
+            val library = AndroidSyncLibrary(context, db)
+            val device = library.device()
+            val peer = "2".repeat(32)
+            val other = "3".repeat(32)
+            db.categoryDao().insertCategory(CategoryEntity(name = "group", sortOrder = 0))
+            val first = library.capture(device, peer)
+            val second = library.capture(device, other)
+            suspend fun commit(before: AndroidSyncLibrary.Capture, revision: String) {
+                val plan = SyncPlan.create(before.library, emptySet(), revision, before.library,
+                    before.categories.keys.associateWith { it }, emptySet(), SyncAssets(emptySet(), emptySet()))
+                library.files.withPrepared(before.icons, plan, null, true) { library.apply(before, plan, it) }
+            }
+            commit(first, "4".repeat(32))
+            commit(second, "5".repeat(32))
+            val stale = runCatching { commit(first, "6".repeat(32)) }.exceptionOrNull()
+            assertEquals(IOException::class.java, stale?.javaClass)
+            val latest = library.capture(device, peer)
+            assertEquals("4".repeat(32), latest.revision)
+            assertEquals("5".repeat(32), library.capture(device, other).revision)
+            db.lanSyncStateDao().remove("bindings:$peer")
+            val changed = runCatching { commit(latest, "7".repeat(32)) }.exceptionOrNull()
+            assertEquals(IOException::class.java, changed?.javaClass)
+            assertEquals("4".repeat(32), library.capture(device, peer).revision)
+        } finally {
+            db.close()
+        }
+    }
+
+    private suspend fun observeReads(
+        dir: File, onFirstOpen: () -> Unit = {}, block: suspend () -> Unit
+    ): List<String> {
+        val done = File(dir, "done")
+        done.createNewFile()
+        val flushed = CountDownLatch(1)
+        val opened = mutableListOf<String>()
+        val observer = object : FileObserver(dir.path, OPEN or CLOSE_NOWRITE) {
+            override fun onEvent(event: Int, path: String?) {
+                if (event != OPEN || path == null) return
+                if (path == done.name) flushed.countDown() else {
+                    opened.add(path)
+                    if (opened.size == 1) onFirstOpen()
+                }
+            }
+        }
+        observer.startWatching()
+        try {
+            block()
+            done.readBytes() // Drain queued events through a known final open.
+            check(flushed.await(5, TimeUnit.SECONDS))
+            return opened
+        } finally {
+            observer.stopWatching()
+        }
+    }
+
+    @Test fun cancellingStreamingExportStopsOpeningRemainingFiles() = runBlocking {
+        val db = newLibrary()
+        val root = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val local = object : ContextWrapper(context) { override fun getFilesDir() = root }
+        val dir = File(root, "resources")
+        try {
+            val importer = ResourceImportService(local, db)
+            val images = (1..16).map { importer.import(png(Color.rgb(it * 12, 0, 0))) }
+            val library = AndroidSyncLibrary(local, db)
+            val before = library.capture(library.device(), "3".repeat(32))
+            val send = SyncAssets(images.map { it.syncKey }.toSet(), emptySet())
+            // Sparse files keep the first workers busy until the observer sees an open.
+            for (image in images) java.io.RandomAccessFile(File(dir, image.filename), "rw").use {
+                it.setLength(8L shl 20)
+            }
+            val upload = async(Dispatchers.IO, start = kotlinx.coroutines.CoroutineStart.LAZY) {
+                library.files.export(before, File(root, "delta.zip"), send, true)
+            }
+            val opened = observeReads(dir, { upload.cancel() }) { upload.start(); upload.join() }
+            assertEquals(true, upload.isCancelled)
+            assertEquals(true, opened.size in 1 until images.size)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun unchangedFilesAreReadOncePerRound() = runBlocking {
+        val db = newLibrary()
+        val root = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val local = object : ContextWrapper(context) { override fun getFilesDir() = root }
+        try {
+            val importer = ResourceImportService(local, db)
+            val names = (1..16).map { importer.import(png(Color.rgb(it * 12, 0, 0))).filename }
+            val library = AndroidSyncLibrary(local, db)
+            val device = library.device()
+            val peer = "3".repeat(32)
+            kotlinx.coroutines.delay(2100) // Use settled files, outside the filesystem timestamp tick.
+            val opened = observeReads(File(root, "resources")) {
+                val before = library.capture(device, peer)
+                assertEquals(names.size, before.library.resources.size)
+                val plan = SyncPlan.create(before.library, emptySet(), "1".repeat(32), before.library,
+                    emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
+                library.files.withPrepared(before.icons, plan, null, true) {
+                    library.apply(before, plan, it)
+                }
+            }
+            assertEquals(names.size, opened.size)
+            assertEquals(names.toSet(), opened.toSet())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
 
     @Test fun fileConflictCanBeDetectedWhileAnotherTransactionOwnsTheWriter() = runBlocking {
         val db = newLibrary()
@@ -48,12 +210,15 @@ class PackageOrderTest {
             val library = AndroidSyncLibrary(local, db)
             val device = library.device()
             val peer = "3".repeat(32)
+            kotlinx.coroutines.delay(2100)
             val before = library.capture(device, peer)
             val plan = SyncPlan.create(before.library, emptySet(), "1".repeat(32), before.library,
                 emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
             val file = File(root, "resources/${image.filename}")
             val bytes = file.readBytes()
+            val modified = file.lastModified()
             file.writeBytes(bytes.reversedArray())
+            check(file.setLastModified(modified))
             val locked = CompletableDeferred<Unit>()
             val release = CompletableDeferred<Unit>()
             val writer = async(Dispatchers.IO) {
@@ -66,7 +231,7 @@ class PackageOrderTest {
             val attempt = async(Dispatchers.IO) {
                 runCatching {
                     library.files.withPrepared(before.icons, plan, null, true) {
-                        library.apply(device, peer, before, plan, it)
+                        library.apply(before, plan, it)
                     }
                 }.exceptionOrNull()
             }
@@ -77,7 +242,7 @@ class PackageOrderTest {
             file.writeBytes(bytes)
             db.recentDao().recordUsageAndTrim(image.resourceId, 123L, 1)
             library.files.withPrepared(before.icons, plan, null, true) {
-                library.apply(device, peer, before, plan, it)
+                library.apply(before, plan, it)
             }
             assertEquals(plan.revision, db.lanSyncStateDao().read("revision:$peer"))
             assertEquals(1, db.resourceDao().getById(image.resourceId)!!.useCount)
@@ -133,13 +298,14 @@ class PackageOrderTest {
             val device = library.device()
             val peer = remote.device()
             val before = library.capture(device, peer)
+            val outgoing = remote.capture(peer, device)
             val plan = SyncPlan.create(before.library, emptySet(), "1".repeat(32),
-                remote.capture(peer, device).library, emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
+                outgoing.library, emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
             val zip = File(root, "sync.zip")
-            remote.files.export(zip, plan.receive, true)
+            remote.files.export(outgoing, zip, plan.receive, true)
             library.files.withPrepared(before.icons, plan, zip, true) { staged ->
                 assertEquals(setOf(accepted, rejected), staged.resources.keys)
-                library.apply(device, peer, before, plan.afterValidation(setOf(rejected), staged.rejected), staged)
+                library.apply(before, plan.afterValidation(setOf(rejected), staged.rejected), staged)
             }
             val row = target.resourceDao().getAllResourcesOrderedList().single()
             assertEquals(accepted, row.syncKey)
@@ -170,7 +336,7 @@ class PackageOrderTest {
             val failure = runCatching {
                 library.files.withPrepared(before.icons, plan, null, true) { staged ->
                     groups.append("second", staged.icons.values.single())
-                    library.apply(device, peer, before, plan, staged)
+                    library.apply(before, plan, staged)
                 }
             }.exceptionOrNull()
             assertEquals(IOException::class.java, failure?.javaClass)

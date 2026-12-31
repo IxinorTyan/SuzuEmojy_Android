@@ -256,7 +256,7 @@ class LibraryRefurbishTest {
                 assertEquals(legacy.resourceId, importer.import(localFile.readBytes()).existingResourceId)
 
                 val output = File(root, "sync.zip")
-                library.files.export(output, SyncAssets(setOf(legacy.syncKey), emptySet()), streaming = true)
+                library.files.export(after, output, SyncAssets(setOf(legacy.syncKey), emptySet()), streaming = true)
                 ZipFile(output).use { zip ->
                     val catalog = zip.getInputStream(zip.getEntry("catalog.json")).bufferedReader().use { JSONObject(it.readText()) }
                     val asset = catalog.getJSONArray("resources").getJSONObject(0)
