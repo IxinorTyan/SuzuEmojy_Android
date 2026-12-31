@@ -57,7 +57,9 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - `SyncMerge.reconcile` 从共同清单（首次为 null）和两端当前清单计算两份 `SyncPlan`，同时列出图片或分组删除与编辑、名称、图标、重名和顺序冲突。调用方指定优先端，独立增删的关键词与归类按集合合并。计算不读写数据库、文件或网络。当前局域网只下发合并结果，没有三份输入，不在手机上再次合并。
 - 传入两端跳过键的并集 `held`，来源不完整时用 `incomplete` 延后单边分组删除。校验后以双方确认的计划调用 `nextBaseline(previous)`，为跳过项保留原有记录。下轮用这份历史清单并传入上轮的 `previouslyHeld`，避免将恢复项的本地位置误判为共同排序。历史清单不用于发包。
 - `SyncMergeTest` 覆盖优先端互换、同名分组映射、关键词、排序、损坏恢复与 35,000 条上限；`SyncRecoveryTest#twoAndroidLibrariesCanMergeAndApplyWithoutWindows` 使用两个独立的 Room 图库双向打包、提交、再次对账。
-- `LanReconciliation` 负责消息和传输；`SyncPlan.resourceChanges` 根据本地顺序和已校验清单决定删除、保留和最终排列，独立于文件和 Room。
+- `LanReconciliation` 负责交换设备标识、协商清单和展示进度，`LanExchange` 对接局域网消息、收发和回执。`SyncPlan.resourceChanges` 根据本地顺序和已校验清单决定删除、保留和最终排列，独立于文件和 Room。
+- `SyncExecutor` 执行已协商的计划，只通过 `SyncExchange` 交互。打包与接收可以并行，先收后发；打包任务退出并发送完后释放发送 ZIP，校验暂存完成后释放接收 ZIP。交换方只在收发调用期间使用这些文件。无差异时不创建 ZIP。
+- 未收到对端提交确认则退出并回收暂存；确认后完成本地事务并回报，取消也不能把已提交的图库当成失败清理。`CommitFailure.applied` 区分本地提交失败与提交后回执丢失。重试从新快照和共同历史重新对账。`SyncExecutorTest` 覆盖取消、无效跳过项、旧包确认丢失、本地并发修改和回执丢失。
 - `resource/sync/AndroidSyncLibrary` 生成清单后，增量 ZIP 从同一快照取所需原图、分组关系和图标，保留 v1 分组引用序号。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。手动导出仍以实时图库为准。
 - `SyncFileCheck` 每次同步首次读取全部传输原图。只在本轮内复用已通过校验、且校验前后文件状态稳定的结果。提交前核对设备号、inode、大小、mtime 和 ctime；刚写入、校验失败或状态改变的文件重新检查。图标单独校验。文件校验在 Room 写事务外，提交事务内重新比对分组、资源、关联和保留原图记录，沿用最新使用次数与时间。
 - `SyncBaseline` 按电脑保存共同版本号、分组映射与历史索引。快照过期则停止提交。`SyncHistory` 在写事务外压缩清单和跳过键，以不超过 128 KiB 的文本块写入现有 `lan_sync_state`。索引、数据块、版本、映射和图库在同一事务提交。只保留本轮及其共同前一版，不备份图片、缓存或本地行号。

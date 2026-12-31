@@ -10,6 +10,8 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.sync.SyncAssets
+import com.suzu.test.resource.sync.SyncExchange
+import com.suzu.test.resource.sync.SyncExecutor
 import com.suzu.test.resource.sync.SyncFileRecovery
 import com.suzu.test.resource.sync.SyncMerge
 import com.suzu.test.resource.sync.SyncPlan
@@ -56,16 +58,30 @@ class SyncRecoveryTest {
             val local = left.capture(a, b)
             val other = right.capture(b, a)
             val merge = SyncMerge.reconcile(null, local.library, other.library, revision)
-            val toLeft = File(root, "to-left.zip")
             val toRight = File(root, "to-right.zip")
-            right.files.export(other, toLeft, merge.other.send, true)
-            left.files.export(local, toRight, merge.preferred.send, true)
-            left.files.withPrepared(local.icons, merge.preferred, toLeft, true) { x ->
-                right.files.withPrepared(other.icons, merge.other, toRight, true) { y ->
-                    left.apply(local, merge.preferred, x)
-                    right.apply(other, merge.other, y)
+            val cache = File(root, "transfers").apply { mkdirs() }
+            var acknowledged = false
+            val exchange = object : SyncExchange {
+                override val streaming = true
+                override suspend fun receive(destination: File) {
+                    right.files.export(other, destination, merge.other.send, streaming)
                 }
+                override suspend fun send(source: File) { source.copyTo(toRight) }
+                override suspend fun validate(localRejected: Set<String>): Set<String> {
+                    assertTrue(cache.list()!!.isEmpty())
+                    return localRejected
+                }
+                override suspend fun awaitCommit() {
+                    right.files.withPrepared(other.icons, merge.other, toRight, streaming) { prepared ->
+                        right.apply(other, merge.other, prepared)
+                    }
+                }
+                override suspend fun acknowledge(applied: Boolean) { acknowledged = applied }
             }
+            SyncExecutor(left, cache).execute(local, merge.preferred, exchange) {
+                if (it == SyncExecutor.Step.VALIDATING) assertEquals(1, cache.list()!!.size)
+            }
+            assertTrue(acknowledged)
             val common = merge.preferred.target
             val after = left.capture(a, b)
             val afterOther = right.capture(b, a)
@@ -135,7 +151,8 @@ class SyncRecoveryTest {
                 BEGIN SELECT RAISE(ABORT, 'stop retirement'); END
             """.trimIndent())
             val failure = runCatching { prepare(AndroidSyncLibrary(context, db), db, "rollback") }.exceptionOrNull()
-            assertTrue(failure?.message.orEmpty().contains("stop retirement"))
+            assertEquals(false, (failure as SyncExecutor.CommitFailure).applied)
+            assertTrue(failure.cause?.message.orEmpty().contains("stop retirement"))
             val oldName = File(root, "old-name").readText()
             assertEquals(oldName, db.resourceDao().getAllResourcesOrderedList().single().filename)
             assertEquals(setOf(oldName, "sync-unrelated.png"), resources.list()!!.toSet())
@@ -174,6 +191,7 @@ class SyncRecoveryTest {
             File(root, "lan-sync-trash").takeIf { it.isFile }?.delete()
             recovery.recover()
             recovery.recover()
+            assertTrue(File(root, "transfers").list()!!.isEmpty())
             assertTrue(db.lanSyncStateDao().readGroup("android.sync.*").isEmpty())
             val oldName = File(root, "old-name").readText()
             val rows = db.resourceDao().getAllResourcesOrderedList()
@@ -213,20 +231,29 @@ class SyncRecoveryTest {
             val outgoing = other.capture(peer, device)
             val plan = SyncPlan.create(before.library, emptySet(), revision, outgoing.library,
                 emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
-            val zip = File(root, "incoming.zip")
-            other.files.export(outgoing, zip, plan.receive, true)
-            library.files.withPrepared(before.icons, plan, zip, true) { staged ->
-                assertEquals(1, staged.resources.size)
-                SyncFileRecovery(root, db).recover()
-                assertTrue(File(resources, staged.resources.values.single().filename).isFile)
-                if (phase == "stage") {
-                    File(root, "ready").writeText("stage")
-                    awaitCancellation()
+            val cache = File(root, "transfers").apply { mkdirs() }
+            SyncExecutor(library, cache).execute(before, plan, object : SyncExchange {
+                override val streaming = true
+                override suspend fun receive(destination: File) {
+                    other.files.export(outgoing, destination, plan.receive, streaming)
                 }
-                // Simulate unavailable storage after Room commits, before retirement.
-                if (phase == "afterCommitted") File(root, "lan-sync-trash").writeText("blocked")
-                library.apply(before, plan, staged)
-            }
+                override suspend fun send(source: File) = error("unexpected upload")
+                override suspend fun validate(localRejected: Set<String>) = localRejected
+                override suspend fun awaitCommit() {
+                    val staged = resources.listFiles()!!.single { it.name.startsWith("sync-") && it.name != "sync-unrelated.png" }
+                    SyncFileRecovery(root, db).recover()
+                    assertTrue(staged.isFile)
+                    if (phase == "stage") {
+                        File(root, "ready").writeText("stage")
+                        awaitCancellation()
+                    }
+                    // Simulate unavailable storage after Room commits, before retirement.
+                    if (phase == "afterCommitted") File(root, "lan-sync-trash").writeText("blocked")
+                }
+                override suspend fun acknowledge(applied: Boolean) {
+                    assertEquals(phase != "rollback", applied)
+                }
+            })
         } finally {
             source.close()
         }
