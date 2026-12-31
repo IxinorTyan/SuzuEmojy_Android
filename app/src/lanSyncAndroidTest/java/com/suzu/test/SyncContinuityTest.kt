@@ -13,6 +13,7 @@ import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.sync.SyncExchange
 import com.suzu.test.resource.sync.SyncExecutor
+import com.suzu.test.resource.sync.SyncFileRecovery
 import com.suzu.test.resource.sync.SyncHistory
 import com.suzu.test.resource.sync.SyncMerge
 import kotlinx.coroutines.runBlocking
@@ -38,7 +39,7 @@ class SyncContinuityTest {
         val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
         val library = AndroidSyncLibrary(object : ContextWrapper(app) {
             override fun getFilesDir() = dir
-        }, db)
+        }, db, SyncFileRecovery(dir, db))
 
         suspend fun add(n: Int): ResourceEntity {
             val image = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888)

@@ -1,6 +1,13 @@
 package com.suzu.test
 
+import android.content.ContentResolver
+import android.content.ContentUris
+import android.content.ContentValues
 import android.content.ContextWrapper
+import android.os.Build
+import android.os.Bundle
+import android.provider.MediaStore
+import android.provider.MediaStore.MediaColumns
 import android.graphics.Bitmap
 import android.graphics.Color
 import androidx.room.Room
@@ -139,6 +146,91 @@ class SyncRecoveryTest {
         } finally {
             db.close()
             source.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun rejectedHandoffPreservesImageEarlierTrashAndUnrelatedFiles() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 30)
+        val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        try {
+            var attempts = 0
+            var pending = false
+            val rejected = ContentResolver.wrap(object : androidx.core.content.FileProvider() {
+                override fun insert(uri: android.net.Uri, values: ContentValues?): android.net.Uri {
+                    attempts++
+                    pending = true
+                    return ContentUris.withAppendedId(uri, 1)
+                }
+                override fun openFile(uri: android.net.Uri, mode: String): android.os.ParcelFileDescriptor {
+                    throw SecurityException("rejected")
+                }
+                override fun delete(uri: android.net.Uri, selection: String?, selectionArgs: Array<out String>?): Int {
+                    pending = false
+                    return 1
+                }
+            })
+            val recovery = SyncFileRecovery(root, db, rejected)
+            val trash = File(root, "lan-sync-trash/$revision").apply { mkdirs() }
+            val legacy = File(trash, "legacy.png").apply { writeBytes(png(Color.BLUE)) }
+            val other = File(trash, "notes.txt").apply { writeText("keep") }
+            val image = File(resources, "old.png")
+            resources.mkdirs()
+            image.writeBytes(png(Color.RED))
+            check(image.setLastModified(1_000_000))
+            recovery.afterCommit(recovery.recordRetirements(revision, listOf(image.name)))
+            recovery.recover()
+            assertEquals(1, attempts)
+            assertTrue(!pending)
+            assertTrue(!image.exists())
+            assertTrue(File(trash, image.name).readBytes().contentEquals(png(Color.RED)))
+            assertTrue(legacy.readBytes().contentEquals(png(Color.BLUE)))
+            assertEquals("keep", other.readText())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun systemTrashCanRestoreSyncedImagesAfterRecovery() = runBlocking {
+        assumeTrue(Build.VERSION.SDK_INT >= 30)
+        val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        val resolver = app.contentResolver
+        val images = MediaStore.Images.Media.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
+        val prefix = "suzu-test-${java.util.UUID.randomUUID()}"
+        val originals = mapOf("$prefix.png" to png(Color.GREEN), "$prefix.gif" to
+            android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0))
+        val query = Bundle().apply {
+            putInt(MediaStore.QUERY_ARG_MATCH_TRASHED, MediaStore.MATCH_ONLY)
+            putString(ContentResolver.QUERY_ARG_SQL_SELECTION, "${MediaColumns.DISPLAY_NAME} IN (?,?)")
+            putStringArray(ContentResolver.QUERY_ARG_SQL_SELECTION_ARGS, originals.keys.toTypedArray())
+        }
+        fun trashed() = resolver.query(images, arrayOf(MediaColumns._ID, MediaColumns.DISPLAY_NAME), query, null)!!.use { cursor ->
+            buildList { while (cursor.moveToNext()) add(cursor.getString(1) to ContentUris.withAppendedId(images, cursor.getLong(0))) }
+        }
+        try {
+            resources.mkdirs()
+            originals.forEach { (name, bytes) -> File(resources, name).writeBytes(bytes) }
+            val recovery = SyncFileRecovery(context, db)
+            recovery.afterCommit(recovery.recordRetirements(revision, listOf("$prefix.png")))
+            recovery.recordRetirements(revision, listOf("$prefix.gif"))
+            recovery.recover()
+            recovery.recover()
+            val rows = trashed()
+            try {
+                assertEquals(originals.keys.sorted(), rows.map { it.first }.sorted())
+                for ((name, uri) in rows) {
+                    assertTrue(!File(resources, name).exists())
+                    assertTrue(!File(root, "lan-sync-trash/$revision/$name").exists())
+                    val restored = ContentValues().apply { put(MediaColumns.IS_TRASHED, 0) }
+                    assertEquals(1, resolver.update(uri, restored, null, null))
+                    assertTrue(originals.getValue(name).contentEquals(resolver.openInputStream(uri)!!.use { it.readBytes() }))
+                }
+            } finally {
+                rows.forEach { resolver.delete(it.second, null, null) }
+            }
+        } finally {
+            db.close()
             root.deleteRecursively()
         }
     }

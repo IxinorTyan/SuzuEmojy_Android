@@ -18,12 +18,13 @@ import java.io.IOException
 import java.util.UUID
 
 /** The wire coordinator only sees portable metadata. Room IDs and filenames stay here. */
-internal class AndroidSyncLibrary(private val context: Context, private val db: SuzuDatabase) {
+internal class AndroidSyncLibrary(private val context: Context, private val db: SuzuDatabase,
+                                  recovery: SyncFileRecovery = SyncFileRecovery(context, db)) {
     private val state = db.lanSyncStateDao()
     private val resources = db.resourceDao()
     private val categories = db.categoryDao()
     private val relations = db.resourceCategoryDao()
-    val files = SyncFiles(context, db)
+    val files = SyncFiles(context, db, recovery)
     private val whitespace = Regex("[\\u0009-\\u000D\\u0085\\p{Z}]+")
 
     internal class Capture(

@@ -55,7 +55,7 @@ class TestApplication : Application() {
         maintenanceScope.launch {
             try {
                 val db = SuzuDatabase.getInstance(this@TestApplication)
-                SyncFileRecovery(filesDir, db).recover()
+                SyncFileRecovery(this@TestApplication, db).recover()
                 LibraryRefurbish(filesDir).run(db)
                 ImportIdentityIndex(this@TestApplication, File(filesDir, "resources")).use { index ->
                     val dao = db.resourceDao()

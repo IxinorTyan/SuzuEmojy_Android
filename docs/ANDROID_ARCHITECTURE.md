@@ -68,13 +68,15 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - `SyncFiles` 负责 ZIP 和校验，`SyncWorkers` 提供并行文件处理，旧版资源包的 2 GiB 上限由 `ReceivedPackageValidation` 定义。图库和导入导出不引用局域网客户端。原有数据库表名、版本键、回收目录和双端协议保留。
 - `SyncFileRecovery` 在接收图片或新图标前登记批次号和进程标识。图库事务同时移除暂存标记，按每批 256 个文件登记需移到 `lan-sync-trash/<版本号>` 的旧图。提交后文件移动或索引清理失败时保留记录，下次启动重试。启动只回收其他进程遗留的已登记批次，保留仍有引用的文件。旧版本未登记的文件不按前缀猜测删除。中断后重新同步仍走原有版本对账。
 
+Android 11 及以上：仅将本次移入私有回收目录的 PNG/GIF 交给系统回收站。私有文件没有媒体 URI，`SyncMediaTrash` 先写入待处理项，再一次更新为已回收、非待处理；确认状态和长度后才移除私有副本。恢复到 `Pictures/SuzuEmojy`，不会自动重新入库。保留期限和清空由系统及用户决定。旧系统、交接失败或交接中断时保留私有副本，不扫描旧回收目录。图库翻新备份与导入时清理手机原图是另外的流程。
+
 传输 ZIP 使用进程标识区分归属。启动时 `CacheCleanManager.cleanAbandonedImports` 立即清理前一进程的传输包，跳过本进程正在使用的包；旧格式仍按一天的期限清理。图库回收目录不属于临时缓存。
 
 进程重启回归：在隔离模拟器运行 `SyncRecoveryTest#restart`，传入 `-e recoveryPhase transfer`（收到 ZIP 后尚未暂存）、`stage`（已暂存未提交）或 `afterCommitted`（已提交但回收目录不可用）。待 `run-as com.tencent.qqpinyin.suzu.lansynctest cat files/sync-restart-test/ready` 返回对应阶段，强停隔离包，再以 `checktransfer`、`checkstage` 或 `checkafterCommitted` 运行同一方法。每次校验连续执行两次恢复。单独运行 `rollbackLeavesNoRetirementOrUncommittedFiles` 验证 SQLite 回滚。
 
 连续对账回归：`SyncContinuityTest` 在两个独立 Room 内存库与私有目录间交换实际 ZIP。大图库用 1,862 张 3×3 合成 PNG，跨两批回收 257 张，双向各新增一张后在主端提交时断开，重试只补缺图。另一用例连续 19 轮，覆盖双端编辑、三次丢失提交确认、单端重排和坏图恢复。各轮核对历史、资源引用和暂存记录。这里验证条目数量和一致性，不代表真机吞吐或真实网络表现。
 
-空间与内存回归：旧版和流式同步均在下载后按展开总量检查剩余空间，旧版仍受单文件 48 MiB 和总量 2 GiB 限制。图标导出只保留文件引用、长度和摘要，写 ZIP 时分块复核；导入分块校验。`SyncExecutorTest` 模拟暂存空间不足，并限制隔离数据库页数触发 SQLite 写满。`SyncContinuityTest` 覆盖 13 个各约 16 MiB 的 GIF 图标往返、首次同步后 10 次替换和 90 次无变化同步。历史仅保留最近两版；回收目录保留实际删除的原图，无变化同步不增加副本，未设置自动清除期限。
+空间与内存回归：旧版和流式同步均在下载后按展开总量检查剩余空间，旧版仍受单文件 48 MiB 和总量 2 GiB 限制。图标导出只保留文件引用、长度和摘要，写 ZIP 时分块复核；导入分块校验。`SyncExecutorTest` 模拟暂存空间不足，并限制隔离数据库页数触发 SQLite 写满。`SyncContinuityTest` 用隔离的私有回收目录覆盖 13 个各约 16 MiB 的 GIF 图标往返、首次同步后 10 次替换和 90 次无变化同步。历史仅保留最近两版，无变化同步不增加副本。`SyncRecoveryTest` 单独验证系统回收、恢复后字节一致及写入被拒绝时的私有副本。
 
 回归：隔离包运行 `PackageOrderTest`、`ImportIdentityIndexTest`；`LanSyncWindowsTest` 需要 Windows 测试进程提供配对参数，未提供时会跳过。双向对账和大文件分别使用 `SUZU_LAN_RECONCILIATION_TEST=1`（`syncFixture`、`retryFixture`）和 `SUZU_LAN_STREAMING_TEST=1`（`streamFixture`）启动 [Windows 测试服务](RESOURCE_PACKAGE.md)。
 

@@ -1,5 +1,8 @@
 package com.suzu.test.resource.sync
 
+import android.content.ContentResolver
+import android.content.Context
+import android.os.Build
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.LanSyncStateEntity
 import com.suzu.test.log.TestLog
@@ -13,7 +16,9 @@ import java.io.File
 import java.util.UUID
 
 /** Only replay work recorded by this app. A filename starting with "sync-" alone proves nothing. */
-internal class SyncFileRecovery(private val root: File, private val db: SuzuDatabase) {
+internal class SyncFileRecovery(private val root: File, private val db: SuzuDatabase,
+                                private val media: ContentResolver? = null) {
+    constructor(context: Context, db: SuzuDatabase) : this(context.filesDir, db, context.contentResolver)
     private val state = db.lanSyncStateDao()
     private val resources = File(root, "resources")
 
@@ -91,7 +96,11 @@ internal class SyncFileRecovery(private val root: File, private val db: SuzuData
                 if (!source.exists()) continue
                 val destination = File(trash, name)
                 check(!destination.exists() && source.renameTo(destination))
+                if (Build.VERSION.SDK_INT >= 30 && media != null) {
+                    SyncMediaTrash.move(media, destination)
+                }
             }
+            trash.delete() // Removes only an empty revision directory.
             ImportIdentityIndex.invalidate(resources, names)
             state.remove(entry.key)
         } catch (e: CancellationException) {

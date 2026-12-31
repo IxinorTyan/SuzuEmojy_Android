@@ -28,9 +28,8 @@ internal class SyncExport(
 )
 
 /** Owns ZIP validation, staged files and retirement of deleted resources. */
-internal class SyncFiles(private val context: Context, private val db: SuzuDatabase) {
+internal class SyncFiles(private val context: Context, private val db: SuzuDatabase, val recovery: SyncFileRecovery) {
     private val resourceDir = File(context.filesDir, "resources")
-    val recovery = SyncFileRecovery(context.filesDir, db)
 
     suspend fun checkAssets(rows: Collection<ResourceEntity>, originals: Map<Long, String>): List<SyncFileCheck> =
         rows.toList().mapSyncFiles { resource ->
