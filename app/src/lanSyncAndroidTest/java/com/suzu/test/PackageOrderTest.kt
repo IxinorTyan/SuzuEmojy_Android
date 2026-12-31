@@ -14,6 +14,8 @@ import com.suzu.test.resource.exportpkg.PackageExportProgress
 import com.suzu.test.resource.exportpkg.PackageExportStage
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
+import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
+import com.suzu.test.resource.sync.SyncAssets
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -25,6 +27,44 @@ import java.io.File
 @RunWith(AndroidJUnit4::class)
 class PackageOrderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun pickerAndBatchKeepGalleryOrderAndDoNotRewriteExistingLinks() = runBlocking<Unit> {
+        val db = newLibrary()
+        try {
+            val importer = ResourceImportService(context, db)
+            val rows = listOf(Color.RED, Color.BLUE, Color.GREEN).map { importer.import(png(it)) }
+            val ids = rows.map { it.resourceId }
+            db.resourceDao().reorderAll(ids)
+            val group = db.categoryDao().insertCategory(CategoryEntity(name = "A"))
+            val displayed = db.categoryDao().getAllCategories()
+            val other = db.categoryDao().insertCategory(CategoryEntity(name = "B"))
+            val links = db.resourceCategoryDao()
+            links.addResourceToCategory(ResourceCategoryEntity(ids.first(), group, 10))
+            links.addResourceToCategory(ResourceCategoryEntity(ids.last(), group, 20))
+            val middle = ids[1]
+            links.addResourcesToCategoryBatch(listOf(middle), other)
+            val library = LanSyncAndroidLibrary(context, db)
+            val device = library.device()
+            val peer = "1".repeat(32)
+            val before = library.capture(device, peer).library
+            links.saveAssignments(middle, displayed, setOf(group))
+            val picker = library.capture(device, peer).library
+            assertEquals(rows.map { it.syncKey }, members(db, group))
+            assertEquals(rows.map { it.syncKey }, picker.resources.map { it.key })
+            assertEquals(2, picker.resources[1].categories.size)
+            assertEquals(false, SyncAssets.needed(before, picker).any)
+            val saved = links.getAllRelationsForSync()
+            assertEquals(0, links.addResourcesToCategoryBatch(ids, group))
+            assertEquals(saved, links.getAllRelationsForSync())
+            links.saveAssignments(middle, displayed, emptySet())
+            assertEquals(before, library.capture(device, peer).library)
+            assertEquals(1, links.addResourcesToCategoryBatch(ids, group))
+            assertEquals(picker, library.capture(device, peer).library)
+        } finally {
+            db.resourceDao().getAllResourcesOrderedList().forEach { File(context.filesDir, "resources/${it.filename}").delete() }
+            db.close()
+        }
+    }
 
     @Test fun restoresSidebarAndSharedGalleryOrderFromAllAndSingleFolderPacks() = runBlocking<Unit> {
         val source = newLibrary()

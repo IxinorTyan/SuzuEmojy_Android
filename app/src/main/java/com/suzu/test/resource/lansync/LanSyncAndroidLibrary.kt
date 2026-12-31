@@ -18,6 +18,14 @@ import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.importpkg.ReceivedPackageValidation
+import com.suzu.test.resource.sync.SyncAssets
+import com.suzu.test.resource.sync.SyncCategory
+import com.suzu.test.resource.sync.SyncIcon
+import com.suzu.test.resource.sync.SyncKey
+import com.suzu.test.resource.sync.SyncLibrary
+import com.suzu.test.resource.sync.SyncPlan
+import com.suzu.test.resource.sync.SyncResource
+import com.suzu.test.resource.sync.syncIconAsset
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -98,16 +106,15 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
     }
 
     suspend fun export(file: File, send: SyncAssets, streaming: Boolean) {
-        ResourcePackageExportService(context, db).exportForSync(Uri.fromFile(file),
-            ResourcePackageExportService.SyncAssets(send.keys, send.icons), streaming)
+        ResourcePackageExportService(context, db).exportForSync(Uri.fromFile(file), send, streaming)
         ZipFile(file).use { ReceivedPackageValidation.checkEntries(it, if (streaming) Long.MAX_VALUE else null) }
     }
 
     /** Prepare and validate all files before either device mutates its library. */
     suspend fun <T> withPrepared(
-        before: Capture, target: SyncLibrary, incoming: File?, streaming: Boolean, block: suspend (Prepared) -> T
+        before: Capture, plan: SyncPlan, incoming: File?, streaming: Boolean, block: suspend (Prepared) -> T
     ): T {
-        val assets = SyncAssets.needed(before.library, target)
+        val assets = plan.receive
         val additions = linkedMapOf<String, ResourceEntity>()
         val iconPaths = mutableMapOf<String, String>()
         val created = java.util.Collections.synchronizedList(mutableListOf<File>())
@@ -177,7 +184,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
                 }
             } else require(!assets.any) { "缺少同步资源包。" }
 
-            for (asset in target.categories.mapNotNull { it.icon?.takeIf { i -> i.type == "image" }?.value }.distinct()) {
+            for (asset in plan.target.categories.mapNotNull { it.icon?.takeIf { i -> i.type == "image" }?.value }.distinct()) {
                 if (asset in iconPaths) continue
                 val source = before.icons.getValue(asset)
                 val relative = "category_icons/${asset.substringAfter('/')}"
@@ -211,7 +218,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
             // this check is based on the phone's heap, not compressed file size.
             if (bounds.outWidth.toLong() * bounds.outHeight > Runtime.getRuntime().maxMemory() / 24) return null
             val bitmap = ResourceHasher.decodeRgba(file) ?: return null
-            try { if ("p:${ResourceHasher.pixelMd5(bitmap)}" != spec.key) return null }
+            try { if (SyncKey.png(ResourceHasher.pixelMd5(bitmap)) != spec.key) return null }
             finally { bitmap.recycle() }
         }
         return ResourceEntity(filename = file.name, format = if (gif) "GIF" else "PNG", isAnimated = gif, syncKey = spec.key,
@@ -223,8 +230,11 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
         var committed = false
     }
 
-    suspend fun apply(device: String, peer: String, revision: String, before: Capture, target: SyncLibrary,
-                      bindings: Map<String, String>, prepared: Prepared, hold: Set<String> = emptySet()) = withContext(NonCancellable) {
+    suspend fun apply(device: String, peer: String, before: Capture, plan: SyncPlan, prepared: Prepared) = withContext(NonCancellable) {
+        val target = plan.target
+        val bindings = plan.bindings
+        val hold = plan.held
+        val revision = plan.revision
         val removed = db.withTransaction {
             val current = read(device, peer)
             // Usage changes are local; do not undo them or treat them as a reconciliation conflict.

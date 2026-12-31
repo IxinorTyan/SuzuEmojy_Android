@@ -22,7 +22,7 @@ import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
-import com.suzu.test.resource.lansync.SyncAssets
+import com.suzu.test.resource.sync.SyncAssets
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

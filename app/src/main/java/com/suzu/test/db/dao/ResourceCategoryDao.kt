@@ -58,6 +58,9 @@ interface ResourceCategoryDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE)
     suspend fun addResourceToCategory(relation: ResourceCategoryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertRelations(relations: List<ResourceCategoryEntity>): List<Long>
+
     @Query("DELETE FROM resource_categories WHERE resource_id = :resourceId AND category_id = :categoryId")
     suspend fun removeResourceFromCategory(resourceId: Long, categoryId: Long)
 
@@ -70,9 +73,6 @@ interface ResourceCategoryDao {
     @Query("SELECT category_id FROM resource_categories WHERE resource_id = :resourceId")
     suspend fun getCategoryIdsByResourceId(resourceId: Long): List<Long>
 
-    @Query("SELECT resource_id FROM resource_categories WHERE category_id = :categoryId AND resource_id IN (:resourceIds)")
-    suspend fun getExistingResourceIdsInCategory(categoryId: Long, resourceIds: List<Long>): List<Long>
-
     @Query("SELECT MIN(sort_order) FROM resource_categories WHERE category_id = :categoryId")
     suspend fun getMinSortOrderForCategory(categoryId: Long): Int?
 
@@ -80,65 +80,27 @@ interface ResourceCategoryDao {
     suspend fun getMaxSortOrderForCategory(categoryId: Long): Int?
 
     @Transaction
+    suspend fun saveAssignments(resourceId: Long, displayed: List<CategoryEntity>, chosen: Set<Long>) {
+        val current = getCategoryIdsByResourceId(resourceId).toSet()
+        // Only edit groups offered by this picker. An import can add others while it is open.
+        for (category in displayed) {
+            val id = category.id
+            if (id in chosen && id !in current) addResourcesToCategoryBatch(listOf(resourceId), id)
+            else if (id !in chosen && id in current) removeResourceFromCategory(resourceId, id)
+        }
+    }
+
+    @Transaction
     suspend fun addResourcesToCategoryBatch(resourceIds: List<Long>, categoryId: Long): Int {
         if (resourceIds.isEmpty()) return 0
-        val existing = getExistingResourceIdsInCategory(categoryId, resourceIds).toSet()
-        var minSort = getMinSortOrderForCategory(categoryId) ?: 0
+        val minSort = getMinSortOrderForCategory(categoryId) ?: 0
         val now = System.currentTimeMillis()
-
-        for (resId in resourceIds) {
-            minSort--
-            if (resId in existing) {
-                // 已存在于该分类中的图片（重复导入命中），更新其分类内排序到最前
-                updateSortOrder(resId, categoryId, minSort)
-            } else {
-                // 新加入该分类的图片，以最前排序插入
-                addResourceToCategory(ResourceCategoryEntity(
-                    resourceId = resId,
-                    categoryId = categoryId,
-                    sortOrder = minSort,
-                    addedAt = now
-                ))
-            }
+        // Display follows resources.sort_order. Keep existing links (including added_at) intact.
+        val links = resourceIds.mapIndexed { index, id ->
+            ResourceCategoryEntity(id, categoryId, minSort - index - 1, now)
         }
-        return resourceIds.size
+        return insertRelations(links).count { it != -1L }
     }
-
-    @Transaction
-    suspend fun moveResourcesToFrontInCategory(categoryId: Long, resourceIds: List<Long>): Int {
-        if (resourceIds.isEmpty()) return 0
-        val existing = getExistingResourceIdsInCategory(categoryId, resourceIds).toSet()
-        val validIds = resourceIds.filter { it in existing }
-        if (validIds.isEmpty()) return 0
-        val baseSort = (getMinSortOrderForCategory(categoryId) ?: 0) - validIds.size
-        validIds.forEachIndexed { index, resId ->
-            updateSortOrder(resId, categoryId, baseSort + index)
-        }
-        return validIds.size
-    }
-
-    @Transaction
-    suspend fun moveResourcesToBackInCategory(categoryId: Long, resourceIds: List<Long>): Int {
-        if (resourceIds.isEmpty()) return 0
-        val existing = getExistingResourceIdsInCategory(categoryId, resourceIds).toSet()
-        val validIds = resourceIds.filter { it in existing }
-        if (validIds.isEmpty()) return 0
-        val maxSort = getMaxSortOrderForCategory(categoryId) ?: 0
-        validIds.forEachIndexed { index, resId ->
-            updateSortOrder(resId, categoryId, maxSort + 1 + index)
-        }
-        return validIds.size
-    }
-
-    @Transaction
-    suspend fun reorderResourcesInCategory(categoryId: Long, orderedResourceIds: List<Long>) {
-        orderedResourceIds.forEachIndexed { index, resourceId ->
-            updateSortOrder(resourceId, categoryId, index)
-        }
-    }
-
-    @Query("UPDATE resource_categories SET sort_order = :sortOrder WHERE resource_id = :resourceId AND category_id = :categoryId")
-    suspend fun updateSortOrder(resourceId: Long, categoryId: Long, sortOrder: Int)
 }
 
 data class ResourceCategoryName(

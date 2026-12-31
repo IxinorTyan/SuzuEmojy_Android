@@ -13,6 +13,7 @@ import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.resource.LibraryRefurbish
 import com.suzu.test.resource.ResourceImportService
+import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import com.suzu.test.resource.hash.ResourceHasher
@@ -133,7 +134,9 @@ class LanSyncWindowsTest {
                 val tagged = first.single { it.keywords == "keep remove" }
                 assertEquals(1200, tagged.width)
                 LibraryRefurbish(context.filesDir).run(db)
-                assertEquals(tagged, db.resourceDao().getById(tagged.id))
+                val resized = checkNotNull(db.resourceDao().getById(tagged.id))
+                assertEquals(720, resized.width)
+                assertEquals(tagged, WireOriginals.asset(resized, WireOriginals.read(db)))
                 assertEquals(initial.syncKey, db.resourceDao().getById(initial.resourceId)?.syncKey)
                 val gone = db.resourceCategoryDao().getResourcesForCategoryList(folder.id).single { it.id != tagged.id }
                 val stable = first.single { it.syncKey.startsWith("p:") && it.id != tagged.id && it.id != gone.id }

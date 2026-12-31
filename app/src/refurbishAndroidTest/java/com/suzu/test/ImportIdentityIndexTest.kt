@@ -33,6 +33,8 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.CyclicBarrier
+import java.util.concurrent.TimeUnit
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
 
@@ -73,6 +75,26 @@ class ImportIdentityIndexTest {
             0xff000000.toInt() or ((x * 7) shl 16) or ((y * 9) shl 8) or (x * y))
         return try { ByteArrayOutputStream().also { bitmap.compress(Bitmap.CompressFormat.PNG, 100, it) }.toByteArray() }
         finally { bitmap.recycle() }
+    }
+
+    @Test fun startupAndFirstGifCanOpenTheSameNewIndex() = runBlocking {
+        val start = CyclicBarrier(2)
+        val jobs = listOf(false, true).map { write ->
+            async(Dispatchers.IO) {
+                ImportIdentityIndex(context, images).use { index ->
+                    start.await(5, TimeUnit.SECONDS)
+                    val opened = if (write) index.writableDatabase else index.readableDatabase
+                    opened.rawQuery("SELECT COUNT(*) FROM gifs", null).use {
+                        assertTrue(it.moveToFirst())
+                        assertEquals(0, it.getInt(0))
+                    }
+                }
+            }
+        }
+        jobs.forEach { it.await() }
+        val bytes = gif()
+        val first = importer.importSynced(bytes, "f:${ResourceHasher.fileMd5(bytes)}")
+        assertEquals(first.resourceId, importer.import(bytes + byteArrayOf(7)).existingResourceId)
     }
 
     @Test fun gifSuffixMatchesWithoutChangingFilesOrWireIdentity() = runBlocking {

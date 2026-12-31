@@ -7,6 +7,7 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
+import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
@@ -116,7 +117,7 @@ internal class LibraryRefurbish(
         val name = "$PREFIX${row.id}-$limit.${format.lowercase()}"
         val md5 = ResourceHasher.fileMd5(bytes)
         val pixel = if (animated) null else requireNotNull(ResourceCleaner.decodeStatic(bytes)).use { it.md5 }
-        val key = if (animated) "f:$md5" else "p:$pixel"
+        val key = if (pixel == null) SyncKey.gif(md5) else SyncKey.png(pixel)
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
         BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         check(staging.isDirectory || staging.mkdirs())

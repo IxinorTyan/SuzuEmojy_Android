@@ -1,10 +1,16 @@
-package com.suzu.test.resource.lansync
+package com.suzu.test.resource.sync
 
 import org.json.JSONArray
 import org.json.JSONObject
 
+internal object SyncKey {
+    private val pattern = Regex("[pf]:[a-f0-9]{32}")
+    fun matches(value: String) = pattern.matches(value)
+    fun png(pixelMd5: String) = "p:$pixelMd5"
+    fun gif(fileMd5: String) = "f:$fileMd5"
+}
+
 internal val syncId = Regex("[a-f0-9]{32}")
-internal val syncKey = Regex("[pf]:[a-f0-9]{32}")
 internal val syncIconAsset = Regex("icons/[a-f0-9]{64}\\.(png|gif|jpg|jpeg|webp|bmp)")
 internal val reservedSyncNames = setOf("全部表情", "未分类", "新建分类")
 
@@ -39,7 +45,7 @@ internal data class SyncLibrary(val categories: List<SyncCategory>, val resource
                     else -> false
                 }
         } && resources.all { r ->
-            syncKey.matches(r.key) && r.keywords.size <= 1024 && r.keywords.distinct() == r.keywords &&
+            SyncKey.matches(r.key) && r.keywords.size <= 1024 && r.keywords.distinct() == r.keywords &&
                 r.keywords.all { w -> w.length in 1..1024 && w.none { it.isWhitespace() || it.isISOControl() } } &&
                 r.categories.distinct() == r.categories && r.categories.all { it in ids }
         }) { "同步清单无效。" }
@@ -80,7 +86,7 @@ internal data class SyncAssets(val keys: Set<String>, val icons: Set<String>) {
         fun read(json: JSONObject): SyncAssets {
             val keys = strings(json.getJSONArray("keys"), 35_000).toSet()
             val icons = strings(json.getJSONArray("icons"), 10_000).toSet()
-            require(keys.all(syncKey::matches) && icons.all(syncIconAsset::matches)) { "同步资源请求无效。" }
+            require(keys.all(SyncKey::matches) && icons.all(syncIconAsset::matches)) { "同步资源请求无效。" }
             return SyncAssets(keys, icons)
         }
     }

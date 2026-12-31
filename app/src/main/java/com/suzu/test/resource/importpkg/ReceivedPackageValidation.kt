@@ -2,6 +2,7 @@ package com.suzu.test.resource.importpkg
 
 import android.graphics.BitmapFactory
 import com.suzu.test.resource.lansync.LanSyncClient
+import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
@@ -71,7 +72,7 @@ internal object ReceivedPackageValidation {
             val digest = metadata.getString("asset_sha256")
             val fileMd5 = metadata.getString("file_md5")
             val pixelMd5 = metadata.optString("pixel_md5")
-            val key = if (path.endsWith(".png")) "p:$pixelMd5" else "f:$fileMd5"
+            val key = if (path.endsWith(".png")) SyncKey.png(pixelMd5) else SyncKey.gif(fileMd5)
             val entry = zip.getEntry(path)
             if (!safeAsset.matches(path) || !seen.add(path) || !sha256.matches(digest) || entry == null || entry.isDirectory ||
                 entry.size != length || length !in 1..MAX_ASSET || !md5.matches(fileMd5) ||
@@ -140,7 +141,7 @@ internal object ReceivedPackageValidation {
         val digest = row.getString("asset_sha256")
         val fileMd5 = row.getString("file_md5")
         val pixelMd5 = row.optString("pixel_md5")
-        val key = if (path.endsWith(".png")) "p:$pixelMd5" else "f:$fileMd5"
+        val key = if (path.endsWith(".png")) SyncKey.png(pixelMd5) else SyncKey.gif(fileMd5)
         val entry = zip.getEntry(path)
         if (!safeAsset.matches(path) || !sha256.matches(digest) || entry == null || entry.isDirectory ||
             entry.size != size || size <= 0 || !md5.matches(fileMd5) ||

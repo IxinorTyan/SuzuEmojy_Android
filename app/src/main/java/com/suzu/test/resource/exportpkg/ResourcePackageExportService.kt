@@ -10,6 +10,8 @@ import com.suzu.test.log.TestLog
 import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.WireOriginals
 import com.suzu.test.resource.lansync.mapSyncFiles
+import com.suzu.test.resource.sync.SyncAssets
+import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.json.JSONArray
@@ -47,8 +49,6 @@ class ResourcePackageExportService(
     private val context: Context,
     private val database: SuzuDatabase
 ) {
-    internal data class SyncAssets(val keys: Set<String>, val icons: Set<String>)
-
     companion object {
         private const val MODULE = "ResourcePackageExport"
     }
@@ -265,9 +265,9 @@ class ResourcePackageExportService(
         val syncKey = resource.syncKey.ifBlank {
             if (resource.isAnimated) {
                 val fileMd5 = runCatching { streamMd5Hex(sourceFile) }.getOrNull() ?: return null
-                "f:$fileMd5"
+                SyncKey.gif(fileMd5)
             } else {
-                "p:${resource.pixelMd5.orEmpty()}"
+                SyncKey.png(resource.pixelMd5.orEmpty())
             }
         }
 

@@ -25,6 +25,11 @@ internal class ImportIdentityIndex(context: Context, private val resources: File
 
     override fun onConfigure(db: SQLiteDatabase) { db.enableWriteAheadLogging() }
 
+    // Startup maintenance and import use separate helpers. Serialize opening so both
+    // cannot read version 0 before either helper commits the schema.
+    override fun getWritableDatabase(): SQLiteDatabase = synchronized(openLock) { super.getWritableDatabase() }
+    override fun getReadableDatabase(): SQLiteDatabase = synchronized(openLock) { super.getReadableDatabase() }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("""CREATE TABLE gifs (filename TEXT PRIMARY KEY NOT NULL, revision TEXT NOT NULL,
             md5 TEXT, content_length INTEGER)""")
@@ -173,6 +178,8 @@ internal class ImportIdentityIndex(context: Context, private val resources: File
     }
 
     companion object {
+        private val openLock = Any()
+
         fun rememberResource(context: Context, source: File, md5: String) {
             val existing = listOf(StaticSendCache.path(source, md5, StaticSendCache.directory(context)),
                 File(context.cacheDir, "send/share_$md5.gif")).filter { it.isFile }

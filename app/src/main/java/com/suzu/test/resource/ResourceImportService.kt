@@ -10,6 +10,7 @@ import com.suzu.test.resource.clean.CleanResult
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.name.FilenameGenerator
+import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -120,7 +121,7 @@ class ResourceImportService(
         if (animated || (gif && resized == null && gifIdentity == null)) {
             return when (val clean = ResourceCleaner.passthroughGif(bytes)) {
                 is CleanResult.GifImage -> {
-                    val key = "f:${clean.md5}"
+                    val key = SyncKey.gif(clean.md5)
                     val existing = if (checkDuplicate) database.resourceDao().getBySyncKey(key)
                         ?: if (local) database.resourceDao().getResizedGifWithWireKey(WireOriginals.PREFIX, clean.md5) else null
                     else null
@@ -148,7 +149,7 @@ class ResourceImportService(
             ?: throw IllegalArgumentException("Unsupported format: Failed to decode image bytes into RGBA Bitmap")
         return decoded.use {
             currentCoroutineContext().ensureActive()
-            val key = "p:${it.md5}"
+            val key = SyncKey.png(it.md5)
             val dao = database.resourceDao()
             val existing = if (checkDuplicate) dao.getBySyncKey(key)
                 ?: if (local) dao.getResizedWithWireKey(WireOriginals.PREFIX, it.md5) else null
@@ -183,7 +184,7 @@ class ResourceImportService(
     private suspend fun findUnscaled(bytes: ByteArray, normalized: String): ResourceEntity? {
         val dao = database.resourceDao()
         if (ResourceHasher.isGif(bytes)) {
-            val old = dao.getBySyncKey("f:${ResourceHasher.fileMd5(bytes)}") ?: return null
+            val old = dao.getBySyncKey(SyncKey.gif(ResourceHasher.fileMd5(bytes))) ?: return null
             return old.takeIf { matchesBytes(File(targetDir, it.filename), bytes) }
         }
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -191,7 +192,7 @@ class ResourceImportService(
         if (bounds.outWidth.toLong() * bounds.outHeight > Runtime.getRuntime().maxMemory() / 24 ||
             !dao.hasDimensions(bounds.outWidth, bounds.outHeight)) return null
         return ResourceCleaner.decodeStatic(bytes)?.use { original ->
-            val key = "p:${original.md5}"
+            val key = SyncKey.png(original.md5)
             if (key == normalized) return null
             dao.getBySyncKey(key)?.takeIf { original.matches(File(targetDir, it.filename)) }
         }

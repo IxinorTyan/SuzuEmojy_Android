@@ -43,6 +43,15 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - 10 个 ARM64 原生库已纳入 `app/src/main/jniLibs/arm64-v8a`，不依赖外部 APK 或原生库路径参数；所有构建类型共用主源码及 JNI 桥接保留规则。运行库压缩存入 APK，安装时解压；双击打包默认额外执行无损压缩。构建来源与授权限制见 README，实验构建仍使用独立包名。
 - 主包已在微信 8.0.77 / 3160 真机验证无确认框发送成功；QQ/TIM/其他应用本轮只有路由单测，不作为实发验收结论。细节见 [微信发送记录](WECHAT_SEND_EXPERIMENT.md)。
 
+## 图库写入和同步
+
+- 图库页和详情页都通过 `ResourceCategoryDao.saveAssignments` 保存选择。事务只处理弹窗列出的分组，保留弹窗打开后由其他入口新增的分组。批量归类和普通导入共用 `addResourcesToCategoryBatch`，已有关联不重写，计数只包含新增关联。
+- 分组展示、预加载、导出和同步沿用资源的全局顺序（`resources.sort_order ASC, id DESC`）。旧关系排序值只为兼容保留。用两条排序值为 10、20 的关系测试：原图库页、详情页、批量分别写入 21、9、9，三者展示和清单相同；统一后均写入 9。调整显示顺序请使用 `ResourceDao`。恢复旧包、保序包和局域网合并仍按各自格式写入关系。
+- `resource/sync` 中的 `SyncKey` 统一 PNG 像素和 GIF 原文件标识；`SyncLibrary` 表达有序清单，`SyncAssets` 计算缺失图片和图标，`SyncPlan` 校验目标分组映射、待传资源和跳过项。跳过的图片不算删除。局域网仍由 Windows 根据共同版本三方合并，冲突按原规则由电脑裁决。
+- `LanReconciliation` 负责消息和传输；`LanSyncAndroidLibrary` 负责本地文件、Room 记录与可移植清单之间的转换。只有图库事务提交才更新该对端的版本号和分组映射。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。
+
+回归：隔离包运行 `PackageOrderTest`、`ImportIdentityIndexTest`；`LanSyncWindowsTest` 需要 Windows 测试进程提供配对参数，未提供时会跳过。双向对账和大文件分别使用 `SUZU_LAN_RECONCILIATION_TEST=1`（`syncFixture`、`retryFixture`）和 `SUZU_LAN_STREAMING_TEST=1`（`streamFixture`）启动 [Windows 测试服务](RESOURCE_PACKAGE.md)。
+
 ## 接下来要收敛的边界
 
 ### 1.8.5 收尾检查：已修复的预览边界

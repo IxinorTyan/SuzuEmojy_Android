@@ -19,14 +19,12 @@ import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import androidx.viewpager2.widget.ViewPager2
-import androidx.room.withTransaction
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivityLibraryBinding
 import com.suzu.test.databinding.ViewResizeLimitBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
-import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.ui.components.CategoryRows
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
@@ -886,22 +884,7 @@ class LibraryActivity : AppCompatActivity() {
 
     private fun saveCategoryAssignments(resourceId: Long, allCats: List<CategoryEntity>, chosen: Set<Long>) {
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                val rcDao = database.resourceCategoryDao()
-                val currentIds = rcDao.getCategoryIdsByResourceId(resourceId).toSet()
-                database.withTransaction {
-                    for (category in allCats) {
-                        val catId = category.id
-                        val isChecked = catId in chosen
-                        if (isChecked && !currentIds.contains(catId)) {
-                            val maxSort = rcDao.getMaxSortOrderForCategory(catId) ?: 0
-                            rcDao.addResourceToCategory(ResourceCategoryEntity(resourceId, catId, maxSort + 1))
-                        } else if (!isChecked && currentIds.contains(catId)) {
-                            rcDao.removeResourceFromCategory(resourceId, catId)
-                        }
-                    }
-                }
-            }
+            database.resourceCategoryDao().saveAssignments(resourceId, allCats, chosen)
         }
     }
 

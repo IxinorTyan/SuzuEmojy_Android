@@ -12,7 +12,6 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
-import androidx.room.withTransaction
 import androidx.viewpager2.widget.ViewPager2
 import com.bumptech.glide.Glide
 import com.suzu.test.databinding.ActivityResourceDetailBinding
@@ -20,7 +19,6 @@ import com.suzu.test.databinding.ItemDetailImageBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
-import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.ui.components.CategoryRows
 import com.suzu.test.ui.components.CategoryRow
 import androidx.core.view.isVisible
@@ -300,29 +298,7 @@ class ResourceDetailActivity : AppCompatActivity() {
 
     private fun saveCategoryChanges(resourceId: Long, allCats: List<CategoryEntity>, chosen: Set<Long>) {
         lifecycleScope.launch {
-            withContext(Dispatchers.IO) {
-                val rcDao = database.resourceCategoryDao()
-                val currentIds = rcDao.getCategoryIdsByResourceId(resourceId).toSet()
-                val now = System.currentTimeMillis()
-
-                database.withTransaction {
-                    for (category in allCats) {
-                        val catId = category.id
-                        val isChecked = catId in chosen
-                        if (isChecked && !currentIds.contains(catId)) {
-                            val minSort = rcDao.getMinSortOrderForCategory(catId) ?: 0
-                            rcDao.addResourceToCategory(ResourceCategoryEntity(
-                                resourceId = resourceId,
-                                categoryId = catId,
-                                sortOrder = minSort - 1,
-                                addedAt = now
-                            ))
-                        } else if (!isChecked && currentIds.contains(catId)) {
-                            rcDao.removeResourceFromCategory(resourceId, catId)
-                        }
-                    }
-                }
-            }
+            database.resourceCategoryDao().saveAssignments(resourceId, allCats, chosen)
             updateUIForPosition(currentPosition)
             Toast.makeText(this@ResourceDetailActivity, "分组设置已保存", Toast.LENGTH_SHORT).show()
         }
