@@ -1,5 +1,6 @@
 package com.suzu.test
 
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.net.Uri
@@ -19,6 +20,7 @@ import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
 import com.suzu.test.resource.sync.SyncAssets
+import com.suzu.test.resource.sync.SyncPlan
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -26,10 +28,77 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.IOException
 
 @RunWith(AndroidJUnit4::class)
 class PackageOrderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun committedSyncKeepsOnlyAcceptedFiles() = runBlocking {
+        val source = newLibrary()
+        val target = newLibrary()
+        val root = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val local = object : ContextWrapper(context) {
+            override fun getFilesDir() = root
+        }
+        try {
+            val importer = ResourceImportService(local, source)
+            val accepted = importer.import(png(Color.GREEN)).syncKey
+            val rejected = importer.import(png(Color.RED)).syncKey
+            val remote = LanSyncAndroidLibrary(local, source)
+            val library = LanSyncAndroidLibrary(local, target)
+            val device = library.device()
+            val peer = remote.device()
+            val before = library.capture(device, peer)
+            val plan = SyncPlan.create(before.library, emptySet(), "1".repeat(32),
+                remote.capture(peer, device).library, emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
+            val zip = File(root, "sync.zip")
+            remote.files.export(zip, plan.receive, true)
+            library.files.withPrepared(before.icons, plan, zip, true) { staged ->
+                assertEquals(setOf(accepted, rejected), staged.resources.keys)
+                library.apply(device, peer, before, plan.afterValidation(setOf(rejected), staged.rejected), staged)
+            }
+            val row = target.resourceDao().getAllResourcesOrderedList().single()
+            assertEquals(accepted, row.syncKey)
+            assertEquals(listOf(row.filename), File(root, "resources").list()!!.filter { it.startsWith("sync-") })
+        } finally {
+            source.close()
+            target.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun abortedSyncPreservesIconAdoptedByConcurrentEdit() = runBlocking {
+        val db = newLibrary()
+        val root = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val local = object : ContextWrapper(context) {
+            override fun getFilesDir() = root
+        }
+        try {
+            val id = ResourceImportService(local, db).import(png(Color.RED)).resourceId
+            val groups = db.categoryDao()
+            groups.append("first", "res:$id")
+            val library = LanSyncAndroidLibrary(local, db)
+            val device = library.device()
+            val peer = "2".repeat(32)
+            val before = library.capture(device, peer)
+            val plan = SyncPlan.create(before.library, emptySet(), "1".repeat(32), before.library,
+                before.categories.keys.associateWith { it }, emptySet(), SyncAssets(emptySet(), emptySet()))
+            val failure = runCatching {
+                library.files.withPrepared(before.icons, plan, null, true) { staged ->
+                    groups.append("second", staged.icons.values.single())
+                    library.apply(device, peer, before, plan, staged)
+                }
+            }.exceptionOrNull()
+            assertEquals(IOException::class.java, failure?.javaClass)
+            assertEquals(null, db.lanSyncStateDao().read("revision:$peer"))
+            val path = groups.getCategoryByName("second")!!.iconPath!!
+            assertEquals(true, File(root, path.removePrefix("file:")).isFile)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
 
     @Test fun editingGroupsPreservesOrderAndDoesNotReuseAnExistingName() = runBlocking {
         val db = newLibrary()

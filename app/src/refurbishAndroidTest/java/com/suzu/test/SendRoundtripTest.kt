@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteDatabase
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
+import android.view.View
+import android.view.inputmethod.BaseInputConnection
 import androidx.core.content.FileProvider
 import androidx.room.Room
 import androidx.test.ext.junit.runners.AndroidJUnit4
@@ -14,6 +16,7 @@ import androidx.test.platform.app.InstrumentationRegistry
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.ime.ImageItem
+import com.suzu.test.ime.config.KeyboardConfig
 import com.suzu.test.ime.sender.ImageSender
 import com.suzu.test.resource.ImportIdentityIndex
 import com.suzu.test.resource.similar.SimilarityScanner
@@ -36,6 +39,9 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.util.UUID
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class SendRoundtripTest {
@@ -117,6 +123,56 @@ class SendRoundtripTest {
             assertFalse(cleanup)
             assertEquals(row.id, importer.import(file.readBytes()).resourceId)
         } finally { sender.destroy() }
+    }
+
+    @Test fun acceptedCommandCannotForwardAfterSenderIsDestroyed() =
+        checkUnreadCommand(destroyOnSuccess = true, expectedLaunches = 0)
+
+    @Test fun unreadCommandForwardsOnlyOnceAndCountsUsageOnce() =
+        checkUnreadCommand(destroyOnSuccess = false, expectedLaunches = 1)
+
+    private fun checkUnreadCommand(destroyOnSuccess: Boolean, expectedLaunches: Int) = runBlocking {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val target = instrumentation.context.packageName
+        val launches = AtomicInteger()
+        val callbacks = AtomicInteger()
+        val done = CountDownLatch(1)
+        val sender = ImageSender(object : ContextWrapper(context) {
+            override fun startActivity(intent: Intent) {
+                assertEquals(Intent.ACTION_SEND, intent.action)
+                assertEquals(target, intent.`package`)
+                launches.incrementAndGet()
+            }
+        })
+        val previous = KeyboardConfig.isSendFailureForwardEnabled(context)
+        KeyboardConfig.setSendFailureForwardEnabled(context, true)
+        try {
+            val row = legacy(png("gradient"))
+            val item = ImageItem.SuzuResource(row.id, File(images, row.filename), row.format, false, row.filename, "image/png")
+            sender.executeH1b(item, target, icProvider = {
+                object : BaseInputConnection(View(context), false) {
+                    override fun performPrivateCommand(action: String?, data: android.os.Bundle?): Boolean {
+                        assertEquals("com.sogou.inputmethod.exp.commit", action)
+                        assertEquals(BuildConfig.FILE_PROVIDER_AUTHORITY,
+                            data?.getParcelable<Uri>("EXP_PATH_URI")?.authority)
+                        return true
+                    }
+                }
+            }) {
+                callbacks.incrementAndGet()
+                if (destroyOnSuccess) sender.destroy()
+                done.countDown()
+            }
+            assertTrue(done.await(10, TimeUnit.SECONDS))
+            val sampled = CountDownLatch(1)
+            android.os.Handler(context.mainLooper).postDelayed({ sampled.countDown() }, 5500)
+            assertTrue(sampled.await(10, TimeUnit.SECONDS))
+            assertEquals(1, callbacks.get())
+            assertEquals(expectedLaunches, launches.get())
+        } finally {
+            sender.destroy()
+            KeyboardConfig.setSendFailureForwardEnabled(context, previous)
+        }
     }
 
     @Test fun onePixelDifferenceIsNotMerged() = runBlocking {

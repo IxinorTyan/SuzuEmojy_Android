@@ -25,6 +25,7 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 
 ## 已收敛：发送转换与本地回收判重
 
+- 常规 IME 发送由 `ImageSender` 负责准备、授权、回调和转发策略，`ImageDelivery` 负责输入连接命令、粘贴、剪贴板恢复和分享 Intent。诊断采样不发图。仅普通直发命令被接受后才检查是否需要延迟转发，100 ms 和 5 秒两次检查共用该次发送的状态，最多启动一次，销毁后不再启动。
 - 图库分享和自家资源的 IME 发送共用 `StaticSendCache`，以来源路径、实际文件 MD5 和转换版本命名，不再各自维护一套单帧 GIF。缓存原子发布；发送完不删除可复用的转换结果，实验发送仍只清理自己的快照。
 - `ResourceImportService` 在原有精确判重未命中后调用 `SentImageMatch`：只认现存发送缓存，并复核清洗后的尺寸、全部 RGBA 像素、当前原文件摘要和资源记录。多个原图对应同一有损输出时不自动合并。
 - 缓存索引由导入服务持有并用互斥锁服务并行准备；发送缓存变化时刷新，新增入库记录增量登记，不为每张导入图片重新读取和解码全图库。事务内仍复查重复目标与来源；原图或缓存被删除、替换时保留返回图为独立资源。
@@ -51,7 +52,9 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - 图库页和详情页都通过 `ResourceCategoryDao.saveAssignments` 保存选择。事务只处理弹窗列出的分组，保留弹窗打开后由其他入口新增的分组。批量归类和普通导入共用 `addResourcesToCategoryBatch`，已有关联不重写，计数只包含新增关联。
 - 分组展示、预加载、导出和同步沿用资源的全局顺序（`resources.sort_order ASC, id DESC`）。旧关系排序值只为兼容保留。用两条排序值为 10、20 的关系测试：原图库页、详情页、批量分别写入 21、9、9，三者展示和清单相同；统一后均写入 9。调整显示顺序请使用 `ResourceDao`。恢复旧包、保序包和局域网合并仍按各自格式写入关系。
 - `resource/sync` 中的 `SyncKey` 统一 PNG 像素和 GIF 原文件标识；`SyncLibrary` 表达有序清单，`SyncAssets` 计算缺失图片和图标，`SyncPlan` 校验目标分组映射、待传资源和跳过项。跳过的图片不算删除。局域网仍由 Windows 根据共同版本三方合并，冲突按原规则由电脑裁决。
-- `LanReconciliation` 负责消息和传输；`SyncPlan.resourceChanges` 根据本地顺序和已校验清单决定删除、保留和最终排列，独立于文件和 Room。`LanSyncAndroidLibrary` 核对本地快照，应用分组、资源和文件。只有图库事务提交才更新该对端的版本号和分组映射。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。
+- `LanReconciliation` 负责消息和传输；`SyncPlan.resourceChanges` 根据本地顺序和已校验清单决定删除、保留和最终排列，独立于文件和 Room。
+- `LanSyncAndroidLibrary` 首次在事务内读取元数据，退出事务后校验文件。最终提交时仍在事务内重新核对图库，并一起写入分组、资源、关联、版本号和分组映射。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。
+- `LanSyncFiles` 负责 ZIP、校验和文件生命周期。暂存资源按同步键登记，提交后清掉最终跳过的文件，事务失败则清掉本次暂存。共享图标和本地导包共用 `PackageIcons.discardUnused`，中断时保留已被分组引用的图标。
 
 回归：隔离包运行 `PackageOrderTest`、`ImportIdentityIndexTest`；`LanSyncWindowsTest` 需要 Windows 测试进程提供配对参数，未提供时会跳过。双向对账和大文件分别使用 `SUZU_LAN_RECONCILIATION_TEST=1`（`syncFixture`、`retryFixture`）和 `SUZU_LAN_STREAMING_TEST=1`（`streamFixture`）启动 [Windows 测试服务](RESOURCE_PACKAGE.md)。
 
@@ -67,7 +70,7 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 
 1. **分享白名单设置与实际行为脱节**：`SettingsAppearanceActivity` 仍提供 `ShareWhitelistActivity` 入口，后者保存 `ShareWhitelistConfig`，但生产发送代码没有读取该配置。当前路由遵循明确要求：微信新协议、QQ/TIM 搜狗、其他默认粘贴。应另行决定移除失效入口（保留旧配置），还是定义覆盖三路路由的语义；本轮不擅自改产品行为。
 2. **分享目标选择**：`ShareTargets` 统一构造图片分享意图和微信、QQ、轻聊版的好友入口映射。图库按指定入口、候选列表和系统默认值选择；IME 转发只对已知好友入口指定组件，TIM 等由目标应用自行解析。仅图库的自动选择优先匹配 Telegram 的启动入口。
-3. **发送器责任仍较多**：`ImageSender` 同时负责文件准备、URI 授权、粘贴、搜狗递交、诊断与失败转发。后续可按传输准备、平台投递和诊断拆分，而不是只因文件大就再加一层接口。微信已有令牌流程、发送尝试与缓存组件，不应重新复制这些状态机。
+3. **发送准备和授权**：平台投递已分离，`ImageSender` 仍持有 URI 授权、清理计时和文件准备逻辑。微信已有令牌流程、发送尝试与缓存组件，不应重新复制这些状态机。
 4. **分类图标呈现仍可进一步复用**：分类栏与展开面板分别处理文字/文件/资源图标及缩放；当前预览复用两者，没有增加第三套。后续更改图标能力时应抽共同绑定逻辑，保留两种容器各自布局。
 
 上述未处理项不作为“全部框架化”的声明；本轮实际收敛的是预览和真实键盘之间的重复外观实现。现有交接协调器、窗口状态、底部面板、发送缓存与返回图判重组件继续复用。

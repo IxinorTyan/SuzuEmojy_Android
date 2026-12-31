@@ -9,20 +9,16 @@ import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.Process
 import android.content.pm.PackageManager
 import android.view.inputmethod.InputConnection
 import androidx.core.content.FileProvider
 import com.suzu.test.BuildConfig
-import com.suzu.test.accessibility.TestAccessibilityService
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.config.KeyboardConfig
 import com.suzu.test.ime.diag.DebugSendTestConfig
 import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.StaticSendCache
-import com.suzu.test.share.SharePreferences
-import com.suzu.test.share.ShareTargets
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.ConcurrentHashMap
@@ -37,13 +33,7 @@ class ImageSender(private val context: Context) {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val actionExecutor = Executors.newSingleThreadExecutor()
-    private data class PreparedResult(
-        val uri: Uri,
-        val file: File,
-        val mimeType: String,
-        val diagnostic: ImageSendDiagnostics.Record,
-        val deleteFileOnCleanup: Boolean
-    )
+    private val delivery = ImageDelivery(context)
     private data class ActiveGrant(
         val uri: Uri,
         val targetPkg: String?,
@@ -52,7 +42,6 @@ class ImageSender(private val context: Context) {
         val eventId: String
     )
     private val normalGrantTracker = ConcurrentHashMap<Uri, ActiveGrant>()
-    private val fallbackLaunchedEvents = ConcurrentHashMap.newKeySet<String>()
 
     /** Prepare a GIF for the authenticated WeChat sender; no sharing or paste fallback. */
     internal fun prepareWechatImage(
@@ -97,12 +86,14 @@ class ImageSender(private val context: Context) {
     ) {
         val source = if (useSystemChooser) "系统分享选择器" else "标准图片分享"
         actionExecutor.execute {
-            var prepared: PreparedResult? = null
+            var prepared: PreparedImage? = null
             try {
                 prepared = prepareValidatedUri(item, targetPkg, editorInfoPackage, source)
                 val result = prepared
                 mainHandler.post {
-                    launchImageShare(result, result.diagnostic, targetPkg, useSystemChooser, onSuccess)
+                    if (!actionExecutor.isShutdown && delivery.share(result, targetPkg, useSystemChooser)) {
+                        notifySuccess(onSuccess)
+                    }
                 }
             } catch (e: Exception) {
                 prepared?.diagnostic?.let {
@@ -123,19 +114,19 @@ class ImageSender(private val context: Context) {
         onReport: ((String, Boolean) -> Unit)? = null,
         onSuccess: () -> Unit
     ) {
-        val actionName = "com.sogou.inputmethod.exp.commit"
         actionExecutor.execute {
-            var result: PreparedResult? = null
+            var result: PreparedImage? = null
             try {
                 result = prepareValidatedUri(item, targetPkg, editorInfoPackage,
                     if (isolatedTest) "自家 IME 悬浮窗实验" else "H1β", isolatedTest)
                 val prepared = result
                 val record = prepared.diagnostic
                 record.branch = "H1β 直发"
-                record.commandName = actionName
+                record.commandName = ImageDelivery.COMMAND
                 record.bundleUriMatches = true
                 ImageSendDiagnostics.update(record)
                 mainHandler.post {
+                    if (actionExecutor.isShutdown) return@post
                     val ic = try { icProvider() } catch (e: Exception) {
                         record.commandException = exceptionText(e)
                         ImageSendDiagnostics.update(record)
@@ -148,72 +139,38 @@ class ImageSender(private val context: Context) {
                         ImageSendDiagnostics.update(record)
                         TestLog.e(MODULE, "[${record.eventId}] [H1β] 失败: InputConnection 为 null")
                         onReport?.invoke("未递交命令：自家 IME 的 InputConnection 为 null", true)
-                        if (!isolatedTest) launchFallbackShare(
-                            prepared = prepared,
-                            record = record,
-                            targetPkg = targetPkg,
-                            onSuccess = onSuccess
-                        )
+                        if (!isolatedTest) launchFallbackShare(prepared, targetPkg, onSuccess)
                         return@post
                     }
-                    try {
-                        ic.beginBatchEdit()
-                        val commandBundle = Bundle().apply {
-                            putParcelable("EXP_PATH_URI", prepared.uri)
-                        }
-                        val bundleUri = commandBundle.getParcelable<Uri>("EXP_PATH_URI")
-                        record.bundleUriMatches = bundleUri == prepared.uri
-                        val commandAccepted = try {
-                            ic.performPrivateCommand(actionName, commandBundle)
-                        } finally { ic.endBatchEdit() }
-                        val accepted = if (
-                            !isolatedTest && BuildConfig.DEBUG &&
+                    val accepted = try {
+                        val commandAccepted = delivery.commit(ic, prepared)
+                        if (!isolatedTest && BuildConfig.DEBUG &&
                             DebugSendTestConfig.isSkipProviderDiagnosticAndCleanupEnabled(context)
                         ) {
-                            TestLog.i(
-                                MODULE,
-                                "[$record.eventId] DEBUG测试开关已开启，模拟 H1β 失败"
-                            )
+                            TestLog.i(MODULE, "[${record.eventId}] DEBUG测试开关已开启，模拟 H1β 失败")
                             false
-                        } else {
-                            commandAccepted
-                        }
-                        record.commandResult = accepted
-                        ImageSendDiagnostics.update(record)
-                        TestLog.i(MODULE, "[${record.eventId}] performPrivateCommand accepted=$accepted isolated=$isolatedTest")
-                        if (accepted) {
-                            onSuccess()
-                        } else if (!isolatedTest) {
-                            launchFallbackShare(
-                                prepared = prepared,
-                                record = record,
-                                targetPkg = targetPkg,
-                                onSuccess = onSuccess
-                            )
-                        }
+                        } else commandAccepted
                     } catch (e: Exception) {
                         record.commandException = exceptionText(e)
-                        ImageSendDiagnostics.update(record)
-                        TestLog.e(
-                            MODULE,
-                            "[${record.eventId}] [H1β] 异常: ${e.message}",
-                            e
-                        )
-                        if (!isolatedTest) launchFallbackShare(
-                            prepared = prepared,
-                            record = record,
-                            targetPkg = targetPkg,
-                            onSuccess = onSuccess
-                        )
+                        TestLog.e(MODULE, "[${record.eventId}] [H1β] 异常: ${e.message}", e)
+                        null
                     }
+                    record.commandResult = accepted
+                    ImageSendDiagnostics.update(record)
+                    TestLog.i(MODULE, "[${record.eventId}] performPrivateCommand accepted=$accepted isolated=$isolatedTest")
+                    if (accepted == true) notifySuccess(onSuccess)
+                    else if (!isolatedTest) launchFallbackShare(prepared, targetPkg, onSuccess)
                     if (isolatedTest) {
                         onReport?.invoke("原特化命令返回：${record.commandResult ?: record.commandException}\n等待 QQ 读取图片…", false)
                         mainHandler.postDelayed({
-                            updateTimedCheck(record, true, allowFallback = false)
+                            updateTimedCheck(record, true)
                             onReport?.invoke("事件：${record.eventId}\n原特化命令返回：${record.commandResult ?: record.commandException}\n" +
                                 "外部读取：${record.providerOpen}\n请以 QQ 实际显示为准", true)
                         }, 5000)
-                    } else schedulePostCommandChecks(record)
+                    } else {
+                        scheduleDiagnostics(record)
+                        if (accepted == true) scheduleFallback(prepared, targetPkg)
+                    }
                 }
             } catch (e: Exception) {
                 result?.diagnostic?.let {
@@ -234,7 +191,7 @@ class ImageSender(private val context: Context) {
         onSuccess: () -> Unit
     ) {
         actionExecutor.execute {
-            var prepared: PreparedResult? = null
+            var prepared: PreparedImage? = null
             try {
                 prepared = prepareValidatedUri(item, targetPkg, editorInfoPackage, "剪贴板 E")
                 val result = prepared
@@ -244,37 +201,15 @@ class ImageSender(private val context: Context) {
                 record.bundleUriMatches = true
                 ImageSendDiagnostics.update(record)
 
-                val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val originalClip = try { clipboard?.primaryClip } catch (_: Exception) { null }
-                val clipData = ClipData(
-                    ClipDescription("suzu_ime_image", arrayOf(result.mimeType)),
-                    ClipData.Item(result.uri)
-                )
-                try {
-                    clipboard?.setPrimaryClip(clipData)
-                } catch (e: Exception) {
-                    record.clipboardSetException = exceptionText(e)
-                }
-
+                val restore = delivery.stageClipboard(result)
                 mainHandler.post {
-                    val ic = icProvider()
-                    record.inputConnection = if (ic == null) "NULL" else "正常"
-                    if (ic == null) {
-                        record.pasteException = "InputConnection 为 null"
-                        ImageSendDiagnostics.update(record)
-                    } else {
-                        try {
-                            record.pasteResult = ic.performContextMenuAction(android.R.id.paste)
-                        } catch (e: Exception) {
-                            record.pasteException = exceptionText(e)
-                        }
-                        ImageSendDiagnostics.update(record)
-                    }
-                    schedulePostCommandChecks(record)
+                    if (actionExecutor.isShutdown) return@post
+                    delivery.paste(icProvider(), record)
+                    scheduleDiagnostics(record)
                 }
+                mainHandler.postDelayed({ restore() }, 1000)
                 // 保持原有行为：不论粘贴返回值如何，仍无条件回调成功。
                 onSuccess()
-                mainHandler.postDelayed({ restoreClipboardIfUnchanged(clipboard, originalClip, result.uri) }, 1000)
             } catch (e: Exception) {
                 prepared?.diagnostic?.let {
                     it.pasteException = exceptionText(e)
@@ -299,7 +234,7 @@ class ImageSender(private val context: Context) {
                 val record = prepared.diagnostic
                 record.branch = "外部实验 IME + 原 H1β 命令（无兜底）"
                 record.inputConnection = "org.suzu.imeprobe 持有；主应用不使用 IME 连接"
-                record.commandName = "com.sogou.inputmethod.exp.commit"
+                record.commandName = ImageDelivery.COMMAND
                 ImageSendDiagnostics.update(record)
                 mainHandler.post {
                     try {
@@ -318,7 +253,7 @@ class ImageSender(private val context: Context) {
                             ImageSendDiagnostics.update(record)
                             onReport("命令回执：${record.commandResult ?: record.commandException}\n等待 QQ 读取记录…", false)
                             mainHandler.postDelayed({
-                                updateTimedCheck(record, true, allowFallback = false)
+                                updateTimedCheck(record, true)
                                 val detail = "事件：${record.eventId}\n命令返回：${record.commandResult ?: record.commandException}\n" +
                                     "外部读取：${record.providerOpen}\n" +
                                     "请检查 QQ 的实际图片；返回 true 不代表发送成功。"
@@ -374,9 +309,8 @@ class ImageSender(private val context: Context) {
                         record.pasteResult = paste()
                         ImageSendDiagnostics.update(record)
                         onReport("粘贴动作返回 ${record.pasteResult}；等待图片读取记录…", false)
-                        // Diagnostic sampling only: do NOT use schedulePostCommandChecks, which can share.
                         mainHandler.postDelayed({
-                            updateTimedCheck(record, true, allowFallback = false)
+                            updateTimedCheck(record, true)
                             onReport(
                                 "粘贴返回 ${record.pasteResult}\nProvider 读取：${record.providerOpen}\n" +
                                     "请以聊天内实际图片为准；返回 true 不代表发送成功。",
@@ -396,75 +330,15 @@ class ImageSender(private val context: Context) {
         }
     }
 
-    private fun launchFallbackShare(
-        prepared: PreparedResult,
-        record: ImageSendDiagnostics.Record,
-        targetPkg: String,
-        onSuccess: () -> Unit
-    ) {
-        if (!KeyboardConfig.isSendFailureForwardEnabled(context)) {
-            TestLog.i(MODULE, "[${record.eventId}] IME 发送失败拉起转发已关闭，跳过自动转发")
-            return
-        }
-        launchImageShare(prepared, record, targetPkg, onSuccess = onSuccess)
+    // A usage callback failure is not a failed delivery and must never trigger another send.
+    private fun notifySuccess(onSuccess: () -> Unit) {
+        try { onSuccess() }
+        catch (e: Exception) { TestLog.e(MODULE, "发送后回调异常", e) }
     }
 
-    private fun launchImageShare(
-        prepared: PreparedResult,
-        record: ImageSendDiagnostics.Record,
-        targetPkg: String,
-        useSystemChooser: Boolean = false,
-        onSuccess: () -> Unit
-    ) {
-        val shareIntent = ShareTargets.imageIntent(prepared.uri, prepared.mimeType, "suzu_image")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        try {
-            val packageManager = context.packageManager
-            val baseIntent = if (useSystemChooser) shareIntent
-                else ShareTargets.forwardingIntent(packageManager, shareIntent, targetPkg)
-            val resolved = baseIntent.resolveActivity(packageManager)
-                ?: throw IllegalStateException("没有可处理图片分享的 Activity: $targetPkg")
-            val launchIntent = if (useSystemChooser) {
-                SharePreferences.launchIntent(context, baseIntent).apply {
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            } else {
-                baseIntent
-            }
-
-            if (!useSystemChooser) {
-                TestAccessibilityService.instance?.armShareCardAutomation(targetPkg)
-            }
-            context.startActivity(launchIntent)
-            val entry = resolved.className
-            record.branch = if (useSystemChooser) {
-                if (SharePreferences.targets(context).isEmpty()) "系统分享选择器" else "常用应用分享"
-            } else {
-                "H1β 直发 -> 通道B 发送给朋友/好友"
-            }
-            record.commandName = if (useSystemChooser) {
-                "ACTION_SEND(defaultSharePackages=${SharePreferences.targets(context).map { it.packageName }})"
-            } else {
-                "Intent.ACTION_SEND(component=$entry)"
-            }
-            ImageSendDiagnostics.update(record)
-            TestLog.i(
-                MODULE,
-                if (useSystemChooser) {
-                    "[${record.eventId}] 已拉起分享：${SharePreferences.targetLabel(context)}"
-                } else {
-                    "[$record.eventId] H1β 降级：已拉起目标应用好友分享入口 " +
-                        "($targetPkg/$entry)"
-                }
-            )
-            onSuccess()
-        } catch (e: Exception) {
-            record.branch = "H1β 直发 -> 通道B 发送给朋友/好友（失败）"
-            record.commandName = "Intent.ACTION_SEND(targetPackage=$targetPkg)"
-            record.commandException = exceptionText(e)
-            ImageSendDiagnostics.update(record)
-            TestLog.e(MODULE, "[$record.eventId] 拉起目标应用好友分享入口失败: ${e.message}", e)
-        }
+    private fun launchFallbackShare(prepared: PreparedImage, targetPkg: String, onSuccess: () -> Unit) {
+        if (actionExecutor.isShutdown || !KeyboardConfig.isSendFailureForwardEnabled(context)) return
+        if (delivery.share(prepared, targetPkg, useSystemChooser = false)) notifySuccess(onSuccess)
     }
 
     private fun prepareValidatedUri(
@@ -474,7 +348,7 @@ class ImageSender(private val context: Context) {
         source: String,
         isolatedExperiment: Boolean = false,
         forceGif: Boolean = false
-    ): PreparedResult {
+    ): PreparedImage {
         val sendDir = File(context.cacheDir, if (isolatedExperiment) "send/overlay-work" else "send")
             .apply { if (!exists()) mkdirs() }
         val placeholder = File(sendDir, "pending_${System.currentTimeMillis()}.tmp")
@@ -586,7 +460,7 @@ class ImageSender(private val context: Context) {
             TestLog.e(MODULE, "[$record.eventId] SELF_URI_READ_FAILED", e)
         }
         queryUidAndGrant(record, uri, targetPkg, grantedFile, cleanupGrantedFile)
-        return PreparedResult(uri, grantedFile, record.detectedMime, record, cleanupGrantedFile)
+        return PreparedImage(uri, grantedFile, record.detectedMime, record, cleanupGrantedFile)
     }
 
     private fun queryUidAndGrant(
@@ -632,46 +506,27 @@ class ImageSender(private val context: Context) {
         }
     }
 
-    private fun schedulePostCommandChecks(record: ImageSendDiagnostics.Record) {
-        // H1β 返回 true 也不代表目标应用已经真正读取了 URI。100ms 内未看到
-        // Provider openFile 且未发生清理时，立即转入通道 B，避免等待数秒。
-        mainHandler.postDelayed({ checkFallbackImmediately(record) }, FALLBACK_CHECK_DELAY_MS)
-
-        // 保留较晚的诊断采样，供日志排查使用；5 秒检查也作为兜底。
+    private fun scheduleDiagnostics(record: ImageSendDiagnostics.Record) {
         mainHandler.postDelayed({ updateTimedCheck(record, false) }, 1000L)
         mainHandler.postDelayed({ updateTimedCheck(record, true) }, 5000L)
     }
 
-    private fun checkFallbackImmediately(record: ImageSendDiagnostics.Record) {
-        if (!shouldFallback(record) || !fallbackLaunchedEvents.add(record.eventId)) return
-
-        TestLog.w(
-            MODULE,
-            "[${record.eventId}] ${FALLBACK_CHECK_DELAY_MS}ms 内未检测到 Provider openFile 且未发生清理，转入通道B"
-        )
-        val file = File(record.filePath)
-        launchFallbackShare(
-            prepared = PreparedResult(
-                uri = Uri.parse(record.uri),
-                file = file,
-                mimeType = record.detectedMime.ifBlank { "image/png" },
-                diagnostic = record,
-                deleteFileOnCleanup = false
-            ),
-            record = record,
-            targetPkg = record.targetPackage.orEmpty()
-        ) {
-            // H1β 已执行过成功回调，这里不重复更新使用次数。
+    // Both checks run on the main thread. The original command already counted as usage.
+    private fun scheduleFallback(image: PreparedImage, targetPkg: String) {
+        var attempted = false
+        val record = image.diagnostic
+        fun checkRead() {
+            if (attempted || actionExecutor.isShutdown || record.providerOpen != "未发生" ||
+                record.revokeOrDelete.isNotBlank() || !KeyboardConfig.isSendFailureForwardEnabled(context)) return
+            attempted = true
+            TestLog.w(MODULE, "[${record.eventId}] 未检测到 Provider openFile，自动转入通道B")
+            delivery.share(image, targetPkg, useSystemChooser = false)
         }
+        mainHandler.postDelayed({ checkRead() }, FALLBACK_CHECK_DELAY_MS)
+        mainHandler.postDelayed({ checkRead() }, 5000L)
     }
 
-    private fun shouldFallback(record: ImageSendDiagnostics.Record): Boolean =
-        !record.isolatedExperiment && KeyboardConfig.isSendFailureForwardEnabled(context) &&
-            record.commandResult == true &&
-            record.providerOpen == "未发生" &&
-            record.revokeOrDelete.isBlank()
-
-    private fun updateTimedCheck(record: ImageSendDiagnostics.Record, fiveSeconds: Boolean, allowFallback: Boolean = true) {
+    private fun updateTimedCheck(record: ImageSendDiagnostics.Record, fiveSeconds: Boolean) {
         val state = checkPermission(Uri.parse(record.uri), record.targetUid)
         val file = File(record.filePath)
         if (fiveSeconds) {
@@ -684,27 +539,6 @@ class ImageSender(private val context: Context) {
             record.fileLengthAfter1s = file.length()
         }
         ImageSendDiagnostics.update(record)
-
-        if (allowFallback && fiveSeconds && shouldFallback(record) && fallbackLaunchedEvents.add(record.eventId)) {
-            TestLog.w(
-                MODULE,
-                "[${record.eventId}] 5秒后仍未检测到 Provider openFile，自动转入通道B"
-            )
-            val prepared = PreparedResult(
-                uri = Uri.parse(record.uri),
-                file = file,
-                mimeType = record.detectedMime.ifBlank { "image/png" },
-                diagnostic = record,
-                deleteFileOnCleanup = false
-            )
-            launchFallbackShare(
-                prepared = prepared,
-                record = record,
-                targetPkg = record.targetPackage.orEmpty()
-            ) {
-                // H1β 已执行过成功回调，这里不重复更新使用次数。
-            }
-        }
     }
 
     private fun scheduleNormalGrantCleanup(uri: Uri, delayMs: Long, deleteFileOnCleanup: Boolean) {
@@ -760,21 +594,7 @@ class ImageSender(private val context: Context) {
     private fun grantForUri(uri: Uri): ImageSendDiagnostics.Record? =
         ImageSendDiagnostics.recordForUri(uri)
 
-    private fun restoreClipboardIfUnchanged(clipboard: ClipboardManager?, originalClip: ClipData?, contentUri: Uri) {
-        try {
-            val currentClip = clipboard?.primaryClip
-            val currentUri = currentClip?.let { if (it.itemCount > 0) it.getItemAt(0).uri else null }
-            if (currentUri == contentUri && originalClip != null) clipboard.setPrimaryClip(originalClip)
-        } catch (e: Exception) {
-            TestLog.w(MODULE, "恢复剪贴板过程异常: ${e.message}")
-        }
-    }
-
-    private fun exceptionText(e: Exception): String =
-        "${e::class.java.name}: ${e.message}\n${android.util.Log.getStackTraceString(e)}"
-
     fun destroy() {
-        fallbackLaunchedEvents.clear()
         actionExecutor.shutdown()
     }
 }

@@ -49,7 +49,7 @@ internal class LanReconciliation(private val library: LanSyncAndroidLibrary, pri
                 outbound = file
                 if (!receive.any) report("正在打包要同步的资源…", null)
                 async(Dispatchers.IO) { runCatching {
-                    library.export(file, send, streaming)
+                    library.files.export(file, send, streaming)
                     file
                 } }
             } else null
@@ -68,7 +68,7 @@ internal class LanReconciliation(private val library: LanSyncAndroidLibrary, pri
                 kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) { upload?.join() }
             }
             report("正在校验同步资源…", null)
-            library.withPrepared(before, plan, inbound, streaming) { prepared ->
+            library.files.withPrepared(before.icons, plan, inbound, streaming) { prepared ->
                 currentCoroutineContext().ensureActive()
                 val approved = if (streaming) {
                     client.writeMessage(JSONObject().put("skipped", JSONArray(prepared.rejected)))

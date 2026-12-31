@@ -52,6 +52,12 @@ object PackageIcons {
             .put("asset_size", bytes.size).put("asset_sha256", hash)
     }
 
+    /** Content-addressed icon files may have been adopted by another local edit. */
+    suspend fun discardUnused(database: SuzuDatabase, created: List<File>) {
+        val referenced = database.categoryDao().getAllCategories().mapNotNull { it.iconPath }.toSet()
+        created.filter { "file:category_icons/${it.name}" !in referenced }.forEach { it.delete() }
+    }
+
     /** Validate before publishing; the caller removes newly created files on failure. */
     fun restore(context: Context, zip: ZipFile, icon: JSONObject?, created: MutableList<File>): String? {
         if (icon == null) return null

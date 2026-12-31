@@ -334,8 +334,7 @@ class ResourcePackageImportService(
                 }
                 if (!importCompleted) {
                     // A transaction may have committed just as cancellation arrived.
-                    val referencedIcons = database.categoryDao().getAllCategories().mapNotNull { it.iconPath }.toSet()
-                    createdIcons.filter { "file:category_icons/${it.name}" !in referencedIcons }.forEach { it.delete() }
+                    PackageIcons.discardUnused(database, createdIcons)
                     // 中断可能发生在文件写入完成但路径尚未登记的瞬间，
                     // 因此不能只按 previewTempPaths 清理，必须清理整个导入预览目录。
                     if (receivedFile == null) CacheCleanManager.cleanImportPreviewFiles(context)
