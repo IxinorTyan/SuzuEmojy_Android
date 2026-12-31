@@ -11,6 +11,7 @@ import com.suzu.test.resource.importpkg.PackageImportStage
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import com.suzu.test.resource.lansync.LanPairing
 import com.suzu.test.resource.lansync.LanReconciliation
+import com.suzu.test.storage.CacheCleanManager
 import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.lansync.LanSyncClient
 import com.suzu.test.resource.lansync.LanTransfer
@@ -158,7 +159,7 @@ class LanSyncViewModel(application: Application) : AndroidViewModel(application)
             val db = DatabaseProvider.getDatabase(app)
             return@withContext LanReconciliation(AndroidSyncLibrary(app, db), app.cacheDir).run(connection, ::report)
         }
-        val file = File.createTempFile("suzu-lan-", ".zip", app.cacheDir)
+        val file = CacheCleanManager.temporaryTransfer(app.cacheDir)
         try { if (direction == LanTransfer.DOWNLOAD) download(connection, file) else upload(connection, file) }
         finally { file.delete() }
     }

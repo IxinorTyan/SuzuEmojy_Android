@@ -15,6 +15,7 @@ import com.suzu.test.resource.sync.SyncExecutor
 import com.suzu.test.resource.sync.SyncFileRecovery
 import com.suzu.test.resource.sync.SyncMerge
 import com.suzu.test.resource.sync.SyncPlan
+import com.suzu.test.storage.CacheCleanManager
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -31,6 +32,7 @@ class SyncRecoveryTest {
     private val root = File(app.filesDir, "sync-restart-test")
     private val context = object : ContextWrapper(app) {
         override fun getFilesDir() = root
+        override fun getCacheDir() = File(root, "transfers")
     }
     private val resources = File(root, "resources")
     private val revision = "b".repeat(32)
@@ -188,10 +190,11 @@ class SyncRecoveryTest {
                 awaitCancellation()
             }
             val recovery = SyncFileRecovery(root, db)
+            CacheCleanManager.cleanAbandonedImports(context)
             File(root, "lan-sync-trash").takeIf { it.isFile }?.delete()
             recovery.recover()
             recovery.recover()
-            assertTrue(File(root, "transfers").list()!!.isEmpty())
+            assertEquals(emptyList<String>(), context.cacheDir.list()!!.toList())
             assertTrue(db.lanSyncStateDao().readGroup("android.sync.*").isEmpty())
             val oldName = File(root, "old-name").readText()
             val rows = db.resourceDao().getAllResourcesOrderedList()
@@ -236,6 +239,12 @@ class SyncRecoveryTest {
                 override val streaming = true
                 override suspend fun receive(destination: File) {
                     other.files.export(outgoing, destination, plan.receive, streaming)
+                    if (phase == "transfer") {
+                        CacheCleanManager.cleanAbandonedImports(context)
+                        assertTrue(destination.length() > 0)
+                        File(root, "ready").writeText(phase)
+                        awaitCancellation()
+                    }
                 }
                 override suspend fun send(source: File) = error("unexpected upload")
                 override suspend fun validate(localRejected: Set<String>) = localRejected

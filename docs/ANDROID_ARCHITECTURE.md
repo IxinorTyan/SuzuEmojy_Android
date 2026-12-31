@@ -68,7 +68,11 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - `SyncFiles` 负责 ZIP 和校验，`SyncWorkers` 提供并行文件处理，旧版资源包的 2 GiB 上限由 `ReceivedPackageValidation` 定义。图库和导入导出不引用局域网客户端。原有数据库表名、版本键、回收目录和双端协议保留。
 - `SyncFileRecovery` 在接收图片或新图标前登记批次号和进程标识。图库事务同时移除暂存标记，按每批 256 个文件登记需移到 `lan-sync-trash/<版本号>` 的旧图。提交后文件移动或索引清理失败时保留记录，下次启动重试。启动只回收其他进程遗留的已登记批次，保留仍有引用的文件。旧版本未登记的文件不按前缀猜测删除。中断后重新同步仍走原有版本对账。
 
-进程重启回归：在隔离模拟器运行 `SyncRecoveryTest#restart`，传入 `-e recoveryPhase stage` 或 `-e recoveryPhase afterCommitted`。待 `run-as com.tencent.qqpinyin.suzu.lansynctest cat files/sync-restart-test/ready` 返回对应阶段，强停隔离包，再以 `checkstage` 或 `checkafterCommitted` 运行同一方法。前者在校验后、提交前中断，后者让回收目录暂不可用后重启。每次校验连续执行两次恢复。单独运行 `rollbackLeavesNoRetirementOrUncommittedFiles` 验证 SQLite 回滚。
+传输 ZIP 使用进程标识区分归属。启动时 `CacheCleanManager.cleanAbandonedImports` 立即清理前一进程的传输包，跳过本进程正在使用的包；旧格式仍按一天的期限清理。图库回收目录不属于临时缓存。
+
+进程重启回归：在隔离模拟器运行 `SyncRecoveryTest#restart`，传入 `-e recoveryPhase transfer`（收到 ZIP 后尚未暂存）、`stage`（已暂存未提交）或 `afterCommitted`（已提交但回收目录不可用）。待 `run-as com.tencent.qqpinyin.suzu.lansynctest cat files/sync-restart-test/ready` 返回对应阶段，强停隔离包，再以 `checktransfer`、`checkstage` 或 `checkafterCommitted` 运行同一方法。每次校验连续执行两次恢复。单独运行 `rollbackLeavesNoRetirementOrUncommittedFiles` 验证 SQLite 回滚。
+
+连续对账回归：`SyncContinuityTest` 在两个独立 Room 内存库与私有目录间交换实际 ZIP。大图库用 1,862 张 3×3 合成 PNG，跨两批回收 257 张，双向各新增一张后在主端提交时断开，重试只补缺图。另一用例连续 19 轮，覆盖双端编辑、三次丢失提交确认、单端重排和坏图恢复。各轮核对历史、资源引用和暂存记录。这里验证条目数量和一致性，不代表真机吞吐或真实网络表现。
 
 回归：隔离包运行 `PackageOrderTest`、`ImportIdentityIndexTest`；`LanSyncWindowsTest` 需要 Windows 测试进程提供配对参数，未提供时会跳过。双向对账和大文件分别使用 `SUZU_LAN_RECONCILIATION_TEST=1`（`syncFixture`、`retryFixture`）和 `SUZU_LAN_STREAMING_TEST=1`（`streamFixture`）启动 [Windows 测试服务](RESOURCE_PACKAGE.md)。
 

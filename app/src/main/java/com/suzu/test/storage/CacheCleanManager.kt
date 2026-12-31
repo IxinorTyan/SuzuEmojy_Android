@@ -16,6 +16,7 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.nio.file.Files
 import java.text.DecimalFormat
+import java.util.UUID
 
 object CacheCleanManager {
 
@@ -118,13 +119,22 @@ object CacheCleanManager {
         if (liveIds != null) SimilarityScanner.pruneCache(context, liveIds)
     }
 
-    // Startup only. A new import may already have started on another coroutine.
+    // Startup cleanup can overlap a new transfer. Only reap ZIPs owned by a previous process.
+    private val transferPrefix = "suzu-lan-${UUID.randomUUID()}-"
+    private val transferZip = Regex("""suzu-lan-[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}-[0-9]+\.zip""")
+
+    internal fun temporaryTransfer(cache: File): File = File.createTempFile(transferPrefix, ".zip", cache)
+
     internal fun cleanAbandonedImports(context: Context) {
         val cache = context.cacheDir
         val cutoff = System.currentTimeMillis() - DAY_MS
-        val targets = files(cache).filter { it.extension == "zip" &&
-            (it.name.startsWith("import_tmp_") || it.name.startsWith("suzu-lan-")) } +
-            files(File(cache, "import_previews")) + files(File(cache, "picker_results"))
+        for (file in files(cache)) {
+            if (file.extension != "zip" || file.name.startsWith(transferPrefix)) continue
+            if (transferZip.matches(file.name) ||
+                ((file.name.startsWith("import_tmp_") || file.name.startsWith("suzu-lan-")) &&
+                    file.lastModified() in 1 until cutoff)) file.delete()
+        }
+        val targets = files(File(cache, "import_previews")) + files(File(cache, "picker_results"))
         for (file in targets) if (file.lastModified() in 1 until cutoff) file.delete()
     }
 

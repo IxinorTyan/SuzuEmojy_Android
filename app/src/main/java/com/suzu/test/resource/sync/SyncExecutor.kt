@@ -1,5 +1,6 @@
 package com.suzu.test.resource.sync
 
+import com.suzu.test.storage.CacheCleanManager
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -83,5 +84,5 @@ internal class SyncExecutor(private val library: AndroidSyncLibrary, private val
         }
     }
 
-    private fun temporaryZip() = File.createTempFile("suzu-lan-", ".zip", cacheDir)
+    private fun temporaryZip() = CacheCleanManager.temporaryTransfer(cacheDir)
 }
