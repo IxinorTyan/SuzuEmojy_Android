@@ -90,7 +90,7 @@ class CategoryReorderAdapter(
                             val resource = if (icon is CategoryIconResult.Resource) {
                                 db.resourceDao().getById(icon.resourceId)
                             } else {
-                                db.resourceCategoryDao().getThumbnailPreloadResources(category.id, 1).firstOrNull()
+                                db.resourceCategoryDao().getResourcesForCategoryList(category.id, 1).firstOrNull()
                             }
                             resource?.let { File(context.filesDir, "resources/${it.filename}") }
                         }

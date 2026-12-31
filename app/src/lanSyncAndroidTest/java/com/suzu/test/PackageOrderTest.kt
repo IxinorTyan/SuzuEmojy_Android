@@ -14,6 +14,7 @@ import com.suzu.test.db.entity.CategoryEntity
 import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.ResourceImportService
+import com.suzu.test.resource.LibraryTabs
 import com.suzu.test.resource.exportpkg.PackageExportProgress
 import com.suzu.test.resource.exportpkg.PackageExportStage
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
@@ -21,7 +22,11 @@ import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
 import com.suzu.test.resource.sync.SyncAssets
 import com.suzu.test.resource.sync.SyncPlan
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeout
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -33,6 +38,84 @@ import java.io.IOException
 @RunWith(AndroidJUnit4::class)
 class PackageOrderTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
+
+    @Test fun fileConflictCanBeDetectedWhileAnotherTransactionOwnsTheWriter() = runBlocking {
+        val db = newLibrary()
+        val root = kotlin.io.path.createTempDirectory(context.cacheDir.toPath()).toFile()
+        val local = object : ContextWrapper(context) { override fun getFilesDir() = root }
+        try {
+            val image = ResourceImportService(local, db).import(png(Color.RED))
+            val library = LanSyncAndroidLibrary(local, db)
+            val device = library.device()
+            val peer = "3".repeat(32)
+            val before = library.capture(device, peer)
+            val plan = SyncPlan.create(before.library, emptySet(), "1".repeat(32), before.library,
+                emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
+            val file = File(root, "resources/${image.filename}")
+            val bytes = file.readBytes()
+            file.writeBytes(bytes.reversedArray())
+            val locked = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val writer = async(Dispatchers.IO) {
+                db.withTransaction {
+                    locked.complete(Unit)
+                    release.await()
+                }
+            }
+            locked.await()
+            val attempt = async(Dispatchers.IO) {
+                runCatching {
+                    library.files.withPrepared(before.icons, plan, null, true) {
+                        library.apply(device, peer, before, plan, it)
+                    }
+                }.exceptionOrNull()
+            }
+            val error = try { withTimeout(5000) { attempt.await() } }
+                finally { release.complete(Unit); writer.await() }
+            assertEquals(IOException::class.java, error?.javaClass)
+            assertEquals(null, db.lanSyncStateDao().read("revision:$peer"))
+            file.writeBytes(bytes)
+            db.recentDao().recordUsageAndTrim(image.resourceId, 123L, 1)
+            library.files.withPrepared(before.icons, plan, null, true) {
+                library.apply(device, peer, before, plan, it)
+            }
+            assertEquals(plan.revision, db.lanSyncStateDao().read("revision:$peer"))
+            assertEquals(1, db.resourceDao().getById(image.resourceId)!!.useCount)
+            assertEquals(123L, db.resourceDao().getById(image.resourceId)!!.lastUsedAt)
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun limitedTabReadsKeepGalleryOrderAndLatestUseOnTies() = runBlocking {
+        val db = newLibrary()
+        try {
+            val ids = db.withTransaction {
+                (1..205).map { n ->
+                    db.resourceDao().insert(ResourceEntity(filename = "$n.png", format = "PNG", isAnimated = false,
+                        syncKey = "p:$n", pixelMd5 = null, fileMd5 = "$n", width = 1, height = 1, byteSize = 1))
+                }
+            }
+            val category = db.categoryDao().append("test")
+            db.resourceCategoryDao().addResourcesToCategoryBatch(ids, category)
+            assertEquals(ids.reversed().take(200), LibraryTabs.load(context, db, "ALL", 200).map { it.id })
+            assertEquals(ids.reversed().take(24), LibraryTabs.load(context, db, "cat:$category", 24).map { it.id })
+            assertEquals(ids.reversed(), LibraryTabs.load(context, db, category.toString()).map { it.id })
+            for (id in ids.take(3) + ids.first()) db.recentDao().recordUsageAndTrim(id, 100, 2)
+            assertEquals(listOf(ids[0], ids[2]), db.resourceDao().getRecentResources(10).map { it.id })
+            assertEquals(ids.first(), LibraryTabs.load(context, db, "RECENT", 1).single().id)
+            assertEquals(2, db.resourceDao().getById(ids.first())!!.useCount)
+            db.openHelper.writableDatabase.execSQL(
+                "CREATE TRIGGER fail_history BEFORE INSERT ON recent_history BEGIN SELECT RAISE(ABORT, 'fail'); END")
+            val failure = runCatching { db.recentDao().recordUsageAndTrim(ids[1], 200, 2) }
+            assertEquals(true, failure.isFailure)
+            assertEquals(1, db.resourceDao().getById(ids[1])!!.useCount)
+            assertEquals(100L, db.resourceDao().getById(ids[1])!!.lastUsedAt)
+        } finally {
+            db.close()
+        }
+    }
 
     @Test fun committedSyncKeepsOnlyAcceptedFiles() = runBlocking {
         val source = newLibrary()

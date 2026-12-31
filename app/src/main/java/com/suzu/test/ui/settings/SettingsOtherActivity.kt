@@ -11,6 +11,7 @@ import com.suzu.test.databinding.ActivitySettingsOtherBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.ImportSize
+import com.suzu.test.resource.LibraryTabs
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.share.SharePreferences
 import com.suzu.test.ui.components.bindLimit
@@ -23,8 +24,6 @@ class SettingsOtherActivity : AppCompatActivity() {
     companion object {
         private const val MODULE = "SettingsOther"
         private const val SP_NAME = "app_settings"
-        private const val KEY_RECENT_LIMIT = "recent_history_limit"
-        private const val DEFAULT_LIMIT = 40
         private const val KEY_CONVERT_PNG_TO_GIF = "convert_png_to_gif_on_send"
         private const val DEFAULT_CONVERT_PNG_TO_GIF = true
     }
@@ -48,7 +47,7 @@ class SettingsOtherActivity : AppCompatActivity() {
         }
 
         val sp = getSharedPreferences(SP_NAME, Context.MODE_PRIVATE)
-        val currentLimit = sp.getInt(KEY_RECENT_LIMIT, DEFAULT_LIMIT)
+        val currentLimit = LibraryTabs.recentLimit(this)
         binding.etRecentLimit.setText(currentLimit.toString())
 
         val isConvertPngToGif = sp.getBoolean(KEY_CONVERT_PNG_TO_GIF, DEFAULT_CONVERT_PNG_TO_GIF)
@@ -85,7 +84,7 @@ class SettingsOtherActivity : AppCompatActivity() {
                 return@setOnClickListener
             }
 
-            sp.edit().putInt(KEY_RECENT_LIMIT, parsed).apply()
+            sp.edit().putInt(LibraryTabs.RECENT_LIMIT_KEY, parsed).apply()
             TestLog.i(MODULE, "已保存常用表情上限: $parsed")
 
             lifecycleScope.launch {

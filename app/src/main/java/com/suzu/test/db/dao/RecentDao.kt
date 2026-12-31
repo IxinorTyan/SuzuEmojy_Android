@@ -21,20 +21,24 @@ interface RecentDao {
     @Query("DELETE FROM recent_history")
     suspend fun clearAll()
 
-    @Query("SELECT * FROM recent_history ORDER BY used_at DESC LIMIT :limit")
+    @Query("SELECT * FROM recent_history ORDER BY used_at DESC, id DESC LIMIT :limit")
     fun getRecentHistoryFlow(limit: Int): Flow<List<RecentHistoryEntity>>
 
     @Query("""
         DELETE FROM recent_history
         WHERE id NOT IN (
-            SELECT id FROM recent_history ORDER BY used_at DESC LIMIT :keepLimit
+            SELECT id FROM recent_history ORDER BY used_at DESC, id DESC LIMIT :keepLimit
         )
     """)
     suspend fun trimHistory(keepLimit: Int)
 
+    @Query("UPDATE resources SET last_used_at = :now, use_count = use_count + 1 WHERE id = :id")
+    suspend fun recordUse(id: Long, now: Long): Int
+
     @Transaction
-    suspend fun recordUsageAndTrim(recent: RecentHistoryEntity, keepLimit: Int) {
-        recordUsage(recent)
+    suspend fun recordUsageAndTrim(resourceId: Long, now: Long, keepLimit: Int) {
+        if (recordUse(resourceId, now) == 0) return
+        recordUsage(RecentHistoryEntity(resourceId = resourceId, usedAt = now))
         trimHistory(keepLimit)
     }
 }

@@ -6,10 +6,10 @@ import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.bumptech.glide.request.target.Target
 import android.graphics.Bitmap
 import com.suzu.test.db.DatabaseProvider
+import com.suzu.test.resource.LibraryTabs
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.flow.first
 import java.io.File
 
 /** Warms only the first 24 thumbnails of each neighbour, using the grid's bitmap cache keys. */
@@ -29,13 +29,7 @@ class CategoryThumbnailPreloader(
             val db = DatabaseProvider.getDatabase(context)
             for (step in listOf(-1, 1)) {
                 val key = adjacentCategory(keys, current, step) ?: continue
-                val items = when {
-                    key == "ALL" -> db.resourceDao().getThumbnailPreloadResources(24)
-                    key == "RECENT" -> db.resourceDao().getRecentResourcesFlow(24).first()
-                    key.removePrefix("cat:").toLongOrNull() != null ->
-                        db.resourceCategoryDao().getThumbnailPreloadResources(key.removePrefix("cat:").toLong(), 24)
-                    else -> continue
-                }
+                val items = LibraryTabs.load(context, db, key, 24)
                 for (item in items) {
                     targets += requests.asBitmap()
                         .load(File(context.filesDir, "resources/${item.filename}"))

@@ -32,21 +32,31 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
     val files = LanSyncFiles(context, db)
     private val whitespace = Regex("[\\u0009-\\u000D\\u0085\\p{Z}]+")
 
-    internal data class Capture(
-        val revision: String?, val library: SyncLibrary, val categories: Map<String, CategoryEntity>,
-        val resources: Map<String, ResourceEntity>, val relations: List<ResourceCategoryEntity>, val icons: Map<String, File>,
-        val skipped: Set<String>
-    )
+    internal class Capture(
+        val rows: Rows, val library: SyncLibrary, val icons: Map<String, File>, val skipped: Set<String>
+    ) {
+        val revision get() = rows.revision
+        val categories get() = rows.categories
+    }
 
     suspend fun device(): String = db.withTransaction {
         state.read("device") ?: newId().also { put("device", it) }
     }
 
-    private data class Rows(
+    internal class Rows(
         val revision: String?, val categories: Map<String, CategoryEntity>,
-        val iconSources: Map<String, File>, val resources: Map<String, ResourceEntity>,
-        val links: List<ResourceCategoryEntity>, val originals: Map<Long, JSONObject>
-    )
+        val resources: Map<String, ResourceEntity>,
+        val links: List<ResourceCategoryEntity>, val originals: Map<Long, String>
+    ) {
+        // Order is determined by sortOrder and id. Only local usage may change during verification.
+        fun matches(before: Rows): Boolean =
+            revision == before.revision && categories == before.categories && links == before.links &&
+                originals == before.originals && resources.size == before.resources.size &&
+                resources.all { (key, row) ->
+                    val old = before.resources[key] ?: return@all false
+                    row == old || row == old.copy(useCount = row.useCount, lastUsedAt = row.lastUsedAt)
+                }
+    }
 
     // Do not hold Room's writer during the initial full-library checksum pass.
     suspend fun capture(device: String, peer: String): Capture =
@@ -56,55 +66,55 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
         val revision = state.read("revision:$peer")
         val bindings = state.read("bindings:$peer")?.let(::JSONObject)
         val categoryRows = linkedMapOf<String, CategoryEntity>()
-        val sources = mutableMapOf<String, File>()
         for (category in categories.getAllCategories()) {
             val id = bindings?.optString(category.id.toString())?.takeIf(String::isNotBlank)
                 ?: PackageIcons.sha256("$device:${category.id}".toByteArray()).take(32)
             categoryRows[id] = category
-            PackageIcons.sourceFile(context, db, category.iconPath)?.let { sources[id] = it }
         }
-        return Rows(revision, categoryRows, sources, resources.getAllResourcesOrderedList().associateBy { it.syncKey },
+        return Rows(revision, categoryRows, resources.getAllResourcesOrderedList().associateBy { it.syncKey },
             relations.getAllRelationsForSync(), WireOriginals.read(db))
     }
 
-    private suspend fun snapshot(rows: Rows): Capture {
-        val (revision, categoryRows, sources, resourceRows, links, originals) = rows
-        val iconFiles = mutableMapOf<String, File>()
-        val portableCategories = categoryRows.map { (id, category) ->
+    private suspend fun portableCategories(rows: Rows, iconFiles: MutableMap<String, File>? = null): List<SyncCategory> {
+        val byId by lazy { rows.resources.values.associateBy { it.id } }
+        return rows.categories.map { (id, category) ->
             val icon = when (val parsed = CategoryIconResolver.resolve(category.iconPath)) {
                 CategoryIconResult.Default -> null
                 is CategoryIconResult.Text -> SyncIcon("text", parsed.content)
                 else -> {
-                    val source = sources[id]
+                    val source = PackageIcons.sourceFile(context, parsed) { byId[it]?.filename }
                         ?: throw IOException("分组图标无法读取：${category.name}")
                     val path = "icons/${files.iconDigest(source)}.${source.extension.lowercase()}"
-                    iconFiles[path] = source
+                    iconFiles?.put(path, source)
                     SyncIcon("image", path)
                 }
             }
             SyncCategory(id, category.name, icon)
         }
-        val ids = categoryRows.entries.associate { it.value.id to it.key }
-        val byResource = links.groupBy { it.resourceId }
-        val checked = files.verify(resourceRows.values.toList(), originals)
-        val skipped = linkedSetOf<String>()
-        val portableResources = resourceRows.values.mapIndexedNotNull { i, resource ->
-            if (!checked[i]) { skipped.add(resource.syncKey); return@mapIndexedNotNull null }
+    }
+
+    private suspend fun snapshot(rows: Rows): Capture {
+        val iconFiles = mutableMapOf<String, File>()
+        val portableCategories = portableCategories(rows, iconFiles)
+        val ids = rows.categories.entries.associate { it.value.id to it.key }
+        val byResource = rows.links.groupBy { it.resourceId }
+        val skipped = files.skipped(rows.resources.values, rows.originals)
+        val portableResources = rows.resources.values.mapNotNull { resource ->
+            if (resource.syncKey in skipped) return@mapNotNull null
             val tags = whitespace.split(resource.keywords).filter(String::isNotEmpty).distinct().sorted()
             SyncResource(resource.syncKey, tags, byResource[resource.id].orEmpty().map { ids.getValue(it.categoryId) }.sorted())
         }
-        return Capture(revision, SyncLibrary(portableCategories, portableResources).validate(), categoryRows, resourceRows, links, iconFiles, skipped)
+        return Capture(rows, SyncLibrary(portableCategories, portableResources).validate(), iconFiles, skipped)
     }
 
     suspend fun apply(device: String, peer: String, before: Capture, plan: SyncPlan, prepared: LanSyncFiles.Prepared) = withContext(NonCancellable) {
+        // Hash the captured files without blocking the writer. Re-read all backing rows
+        // under the write lock before using the plan, including retained wire originals.
+        if (portableCategories(before.rows) != before.library.categories ||
+            files.skipped(before.rows.resources.values, before.rows.originals) != before.skipped) conflict()
         val removed = db.withTransaction {
-            val current = snapshot(readRows(device, peer))
-            // Usage changes are local; do not undo them or treat them as a reconciliation conflict.
-            if (current.revision != before.revision || current.library != before.library || current.skipped != before.skipped ||
-                current.resources.mapValues { it.value.filename } != before.resources.mapValues { it.value.filename } ||
-                current.categories.mapValues { it.value.id } != before.categories.mapValues { it.value.id } ||
-                current.relations != before.relations)
-                throw IOException("同步期间手机图库已修改，请重试。")
+            val current = readRows(device, peer)
+            if (!current.matches(before.rows)) conflict()
             val ids = applyCategories(current, plan, prepared.icons)
             val deleting = applyResources(current, plan, prepared.resources, ids)
             val localBindings = JSONObject()
@@ -117,8 +127,10 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
         files.retire(removed, plan.revision)
     }
 
+    private fun conflict(): Nothing = throw IOException("同步期间手机图库已修改，请重试。")
+
     private suspend fun applyCategories(
-        current: Capture, plan: SyncPlan, icons: Map<String, String>
+        current: Rows, plan: SyncPlan, icons: Map<String, String>
     ): Map<String, Long> {
         val target = plan.target
         val bindings = plan.bindings
@@ -143,14 +155,14 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
     }
 
     private suspend fun applyResources(
-        current: Capture, plan: SyncPlan, additions: Map<String, ResourceEntity>, ids: Map<String, Long>
+        current: Rows, plan: SyncPlan, additions: Map<String, ResourceEntity>, ids: Map<String, Long>
     ): List<ResourceEntity> {
         val changes = plan.resourceChanges(current.resources.keys)
         val deleting = changes.removed.map(current.resources::getValue)
         deleting.forEach { resources.deleteById(it.id) }
 
-        val currentLinks = current.relations.groupBy { it.resourceId }
-        val nextSort = current.relations.groupBy { it.categoryId }.mapValues { (_, rows) -> rows.maxOf { it.sortOrder } }.toMutableMap()
+        val currentLinks = current.links.groupBy { it.resourceId }
+        val nextSort = current.links.groupBy { it.categoryId }.mapValues { (_, rows) -> rows.maxOf { it.sortOrder } }.toMutableMap()
         for ((index, key) in changes.order.withIndex()) {
             val item = changes.updates[key]
             if (item == null) {

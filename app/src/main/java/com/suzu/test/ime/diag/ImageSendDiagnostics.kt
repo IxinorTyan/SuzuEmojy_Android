@@ -146,10 +146,11 @@ object ImageSendDiagnostics {
         beforeLength: Long,
         result: String
     ) {
-        val record = eventId?.let { recordForEvent(it) } ?: recordForFile(file.absolutePath)
+        // A later send can reuse the file after the original event left the history.
+        val record = (if (eventId != null) recordForEvent(eventId) else recordForFile(file.absolutePath)) ?: return
         val message = buildString {
-            append("eventId=${record?.eventId ?: eventId ?: "UNKNOWN"}")
-            append(", uri=${uri ?: record?.uri ?: "UNKNOWN"}")
+            append("eventId=${record.eventId}")
+            append(", uri=${uri ?: record.uri}")
             append(", filePath=${file.absolutePath}")
             append(", time=${System.currentTimeMillis()}")
             append(", reason=$reason")
@@ -157,14 +158,8 @@ object ImageSendDiagnostics {
             append(", deleteAfter=${file.exists()}/${file.length()}")
             append(", result=$result")
         }
-        if (record != null) {
-            record.revokeOrDelete = if (record.revokeOrDelete.isBlank()) {
-                message
-            } else {
-                "${record.revokeOrDelete}\n$message"
-            }
-            update(record)
-        }
+        record.revokeOrDelete = if (record.revokeOrDelete.isBlank()) message else "${record.revokeOrDelete}\n$message"
+        update(record)
     }
 
     fun recent(): List<Record> = synchronized(lock) { records.toList() }

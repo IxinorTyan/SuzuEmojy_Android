@@ -4,12 +4,10 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.ClipDescription
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.content.pm.PackageManager
 import android.view.inputmethod.InputConnection
 import androidx.core.content.FileProvider
 import com.suzu.test.BuildConfig
@@ -21,27 +19,17 @@ import com.suzu.test.log.TestLog
 import com.suzu.test.resource.StaticSendCache
 import java.io.File
 import java.io.FileOutputStream
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 
 class ImageSender(private val context: Context) {
     companion object {
         private const val MODULE = "ImageSender"
-        private const val READ_FLAG = Intent.FLAG_GRANT_READ_URI_PERMISSION
         private const val FALLBACK_CHECK_DELAY_MS = 100L
     }
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val actionExecutor = Executors.newSingleThreadExecutor()
     private val delivery = ImageDelivery(context)
-    private data class ActiveGrant(
-        val uri: Uri,
-        val targetPkg: String?,
-        val file: File,
-        val createTime: Long,
-        val eventId: String
-    )
-    private val normalGrantTracker = ConcurrentHashMap<Uri, ActiveGrant>()
 
     /** Prepare a GIF for the authenticated WeChat sender; no sharing or paste fallback. */
     internal fun prepareWechatImage(
@@ -459,50 +447,8 @@ class ImageSender(private val context: Context) {
             record.selfStack = android.util.Log.getStackTraceString(e)
             TestLog.e(MODULE, "[$record.eventId] SELF_URI_READ_FAILED", e)
         }
-        queryUidAndGrant(record, uri, targetPkg, grantedFile, cleanupGrantedFile)
-        return PreparedImage(uri, grantedFile, record.detectedMime, record, cleanupGrantedFile)
-    }
-
-    private fun queryUidAndGrant(
-        record: ImageSendDiagnostics.Record,
-        uri: Uri,
-        targetPkg: String,
-        file: File,
-        deleteFileOnCleanup: Boolean
-    ) {
-        try {
-            record.targetUid = if (android.os.Build.VERSION.SDK_INT >= 33) {
-                context.packageManager.getPackageUid(targetPkg, android.content.pm.PackageManager.PackageInfoFlags.of(0))
-            } else {
-                @Suppress("DEPRECATION") context.packageManager.getPackageUid(targetPkg, 0)
-            }
-            record.uidResult = "SUCCESS"
-        } catch (e: Exception) {
-            record.uidResult = "FAILED"
-            record.uidExceptionType = e::class.java.name
-            record.uidExceptionMessage = e.message
-            record.uidExceptionStack = android.util.Log.getStackTraceString(e)
-        }
-        record.permissionBefore = checkPermission(uri, record.targetUid)
-        try {
-            context.grantUriPermission(targetPkg, uri, READ_FLAG)
-            record.grantCall = "SUCCESS"
-            normalGrantTracker[uri] = ActiveGrant(uri, targetPkg, file, System.currentTimeMillis(), record.eventId)
-            scheduleNormalGrantCleanup(uri, 60000L, deleteFileOnCleanup)
-        } catch (e: Exception) {
-            record.grantCall = "FAILED"
-            record.grantException = exceptionText(e)
-        }
-        record.permissionAfter = checkPermission(uri, record.targetUid)
-        ImageSendDiagnostics.update(record)
-    }
-
-    private fun checkPermission(uri: Uri, uid: Int?): String {
-        if (uid == null) return "UNKNOWN"
-        return when (context.checkUriPermission(uri, -1, uid, READ_FLAG)) {
-            PackageManager.PERMISSION_GRANTED -> "GRANTED"
-            PackageManager.PERMISSION_DENIED -> "DENIED"
-            else -> "UNKNOWN"
+        return PreparedImage(uri, grantedFile, record.detectedMime, record, cleanupGrantedFile).also {
+            ImageUriGrants.grant(context, targetPkg, it)
         }
     }
 
@@ -527,7 +473,7 @@ class ImageSender(private val context: Context) {
     }
 
     private fun updateTimedCheck(record: ImageSendDiagnostics.Record, fiveSeconds: Boolean) {
-        val state = checkPermission(Uri.parse(record.uri), record.targetUid)
+        val state = ImageUriGrants.checkPermission(context, Uri.parse(record.uri), record.targetUid)
         val file = File(record.filePath)
         if (fiveSeconds) {
             record.permissionAfter5s = state
@@ -540,59 +486,6 @@ class ImageSender(private val context: Context) {
         }
         ImageSendDiagnostics.update(record)
     }
-
-    private fun scheduleNormalGrantCleanup(uri: Uri, delayMs: Long, deleteFileOnCleanup: Boolean) {
-        if (grantForUri(uri)?.isolatedExperiment != true && grantForUri(uri)?.source != "独立 IME 桥接实验" && BuildConfig.DEBUG &&
-            DebugSendTestConfig.isSkipProviderDiagnosticAndCleanupEnabled(context)
-        ) {
-            TestLog.i(MODULE, "[$uri] DEBUG测试开关已开启，跳过撤销授权及临时文件清理")
-            return
-        }
-        mainHandler.postDelayed({
-            val grant = normalGrantTracker.remove(uri) ?: return@postDelayed
-            val beforeExists = grant.file.exists()
-            val beforeLength = grant.file.length()
-            try {
-                grant.targetPkg?.let { context.revokeUriPermission(grant.uri, READ_FLAG) }
-                ImageSendDiagnostics.recordCleanup(
-                    eventId = grant.eventId,
-                    uri = grant.uri,
-                    file = grant.file,
-                    reason = "60秒定时清理：revokeUriPermission",
-                    beforeExists = beforeExists,
-                    beforeLength = beforeLength,
-                    result = "REVOKE_SUCCESS"
-                )
-                if (deleteFileOnCleanup && grant.file.exists()) {
-                    val deleteBeforeExists = grant.file.exists()
-                    val deleteBeforeLength = grant.file.length()
-                    val deleted = grant.file.delete()
-                    ImageSendDiagnostics.recordCleanup(
-                        eventId = grant.eventId,
-                        uri = grant.uri,
-                        file = grant.file,
-                        reason = "60秒定时清理：临时文件 delete()",
-                        beforeExists = deleteBeforeExists,
-                        beforeLength = deleteBeforeLength,
-                        result = if (deleted) "DELETE_SUCCESS" else "DELETE_FAILED"
-                    )
-                }
-            } catch (e: Exception) {
-                val record = grantForUri(grant.uri)
-                if (record != null) {
-                    record.revokeOrDelete =
-                        "${record.revokeOrDelete}\n" +
-                            "eventId=${grant.eventId}, uri=${grant.uri}, filePath=${grant.file.absolutePath}, " +
-                            "time=${System.currentTimeMillis()}, reason=60秒定时清理异常, " +
-                            "exception=${exceptionText(e)}"
-                    ImageSendDiagnostics.update(record)
-                }
-            }
-        }, delayMs)
-    }
-
-    private fun grantForUri(uri: Uri): ImageSendDiagnostics.Record? =
-        ImageSendDiagnostics.recordForUri(uri)
 
     fun destroy() {
         actionExecutor.shutdown()

@@ -23,7 +23,7 @@ import com.suzu.test.R
 import com.suzu.test.accessibility.TestAccessibilityService
 import com.suzu.test.databinding.ViewImeKeyboardBinding
 import com.suzu.test.db.DatabaseProvider
-import com.suzu.test.db.entity.RecentHistoryEntity
+import com.suzu.test.resource.LibraryTabs
 import com.suzu.test.ime.config.KeyboardConfig
 import com.suzu.test.ime.ui.KeyboardPanel
 import com.suzu.test.ime.diag.DebugSendTestConfig
@@ -702,16 +702,10 @@ class TestImageIME : InputMethodService() {
             try {
                 val db = DatabaseProvider.getDatabase(this)
                 val now = System.currentTimeMillis()
-                val resourceDao = db.resourceDao()
-                val sp = getSharedPreferences("app_settings", Context.MODE_PRIVATE)
-                val recentLimit = sp.getInt("recent_history_limit", 40).coerceIn(1, 100)
+                val recentLimit = LibraryTabs.recentLimit(this)
 
                 kotlinx.coroutines.runBlocking {
-                    resourceDao.recordUse(item.id, now)
-                    db.recentDao().recordUsageAndTrim(
-                        RecentHistoryEntity(resourceId = item.id, usedAt = now),
-                        recentLimit
-                    )
+                    db.recentDao().recordUsageAndTrim(item.id, now, recentLimit)
                 }
                 TestLog.i(MODULE, "已在后台更新资源使用频次并按上限($recentLimit)淘汰记录: ID=${item.id}")
                 // 通知 RECENT 页面刷新，确保下一次滑到 RECENT 时展示最新历史

@@ -22,7 +22,7 @@ interface ResourceCategoryDao {
         WHERE rc.category_id = :categoryId
         ORDER BY r.sort_order ASC, r.id DESC LIMIT :limit
     """)
-    suspend fun getThumbnailPreloadResources(categoryId: Long, limit: Int): List<ResourceEntity>
+    suspend fun getResourcesForCategoryList(categoryId: Long, limit: Int = -1): List<ResourceEntity>
 
     @Query("""
         SELECT r.* FROM resources r
@@ -31,14 +31,6 @@ interface ResourceCategoryDao {
         ORDER BY r.sort_order ASC, r.id DESC
     """)
     fun getResourcesForCategory(categoryId: Long): Flow<List<ResourceEntity>>
-
-    @Query("""
-        SELECT r.* FROM resources r
-        INNER JOIN resource_categories rc ON r.id = rc.resource_id
-        WHERE rc.category_id = :categoryId
-        ORDER BY r.sort_order ASC, r.id DESC
-    """)
-    suspend fun getResourcesForCategoryList(categoryId: Long): List<ResourceEntity>
 
     @Query("""
         SELECT c.* FROM categories c

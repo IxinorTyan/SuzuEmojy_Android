@@ -13,9 +13,6 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ResourceDao {
 
-    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC LIMIT :limit")
-    suspend fun getThumbnailPreloadResources(limit: Int): List<ResourceEntity>
-
     @Insert(onConflict = OnConflictStrategy.ABORT)
     suspend fun insert(resource: ResourceEntity): Long
 
@@ -63,17 +60,14 @@ interface ResourceDao {
     @Query("SELECT EXISTS(SELECT 1 FROM resources WHERE width = :width AND height = :height)")
     suspend fun hasDimensions(width: Int, height: Int): Boolean
 
-    @Query("UPDATE resources SET last_used_at = :now, use_count = use_count + 1 WHERE id = :id")
-    suspend fun recordUse(id: Long, now: Long)
-
     @Query("UPDATE resources SET width = :width, height = :height WHERE id = :id AND filename = :filename")
     suspend fun updateDimensions(id: Long, filename: String, width: Int, height: Int)
 
     @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC")
     fun getAllResourcesOrdered(): Flow<List<ResourceEntity>>
 
-    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC")
-    suspend fun getAllResourcesOrderedList(): List<ResourceEntity>
+    @Query("SELECT * FROM resources ORDER BY sort_order ASC, id DESC LIMIT :limit")
+    suspend fun getAllResourcesOrderedList(limit: Int = -1): List<ResourceEntity>
 
     @Query("SELECT id FROM resources ORDER BY sort_order ASC, id DESC")
     suspend fun getOrderedResourceIds(): List<Long>
@@ -197,19 +191,11 @@ interface ResourceDao {
 
     @Query("""
         SELECT r.* FROM resources r
-        INNER JOIN resource_categories rc ON r.id = rc.resource_id
-        WHERE rc.category_id = :categoryId
-        ORDER BY r.sort_order ASC, r.id DESC
-    """)
-    fun getResourcesByCategoryIdFlow(categoryId: Long): Flow<List<ResourceEntity>>
-
-    @Query("""
-        SELECT r.* FROM resources r
         INNER JOIN recent_history rh ON r.id = rh.resource_id
-        ORDER BY rh.used_at DESC
+        ORDER BY rh.used_at DESC, rh.id DESC
         LIMIT :limit
     """)
-    fun getRecentResourcesFlow(limit: Int): Flow<List<ResourceEntity>>
+    suspend fun getRecentResources(limit: Int): List<ResourceEntity>
 
     @Query("SELECT DISTINCT byte_size FROM resources")
     suspend fun getAllByteSizes(): List<Long>

@@ -2,8 +2,6 @@ package com.suzu.test
 
 import android.graphics.Bitmap
 import android.graphics.Color
-import android.graphics.Rect
-import android.os.ParcelFileDescriptor
 import android.view.View
 import android.view.ViewGroup
 import android.view.accessibility.AccessibilityNodeInfo
@@ -99,12 +97,11 @@ class BatchCategoryDeleteTest {
 
     private fun click(text: String) {
         await { findText(text)?.isEnabled == true }
-        val bounds = Rect()
-        findText(text)!!.getBoundsInScreen(bounds)
-        val automation = runner.uiAutomation
-        ParcelFileDescriptor.AutoCloseInputStream(automation.executeShellCommand("input tap ${bounds.centerX()} ${bounds.centerY()}"))
-            .use { it.readBytes() }
-        automation.waitForIdle(200, 3_000)
+        // A bottom sheet can still move after the label becomes visible.
+        var node = findText(text)!!
+        while (!node.isClickable) node = checkNotNull(node.parent) { "No clickable action for $text" }
+        assertTrue(text, node.performAction(AccessibilityNodeInfo.ACTION_CLICK))
+        runner.uiAutomation.waitForIdle(200, 3_000)
     }
 
     private fun findText(text: String): AccessibilityNodeInfo? = runner.uiAutomation.rootInActiveWindow

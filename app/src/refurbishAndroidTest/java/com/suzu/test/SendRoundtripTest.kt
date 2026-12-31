@@ -17,6 +17,7 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.config.KeyboardConfig
+import com.suzu.test.ime.diag.ImageSendDiagnostics
 import com.suzu.test.ime.sender.ImageSender
 import com.suzu.test.resource.ImportIdentityIndex
 import com.suzu.test.resource.similar.SimilarityScanner
@@ -123,6 +124,51 @@ class SendRoundtripTest {
             assertFalse(cleanup)
             assertEquals(row.id, importer.import(file.readBytes()).resourceId)
         } finally { sender.destroy() }
+    }
+
+    @Test fun oldRecipientExpiryDoesNotMarkNewSendOfSameFileAsRevoked() {
+        val file = File(root, "shared.gif")
+        fun sent(pkg: String, source: File) =
+            ImageSendDiagnostics.newRecord(pkg, pkg, source, "test", source).also(ImageSendDiagnostics::add)
+        val old = sent("first.app", file)
+        repeat(10) { sent("other.app", File(root, "$it.gif")) }
+        val current = sent("second.app", file)
+        assertNull(ImageSendDiagnostics.recordForEvent(old.eventId))
+        fun expire(id: String) = ImageSendDiagnostics.recordCleanup(
+            id, null, file, "grant expired", true, 100, "REVOKE_SUCCESS")
+        expire(old.eventId)
+        assertTrue(current.revokeOrDelete.isEmpty())
+        expire(current.eventId)
+        assertTrue(current.revokeOrDelete.contains("REVOKE_SUCCESS"))
+    }
+
+    @Test fun renewedGrantSurvivesFirstExpiry() = runBlocking {
+        val target = InstrumentationRegistry.getInstrumentation().context.packageName
+        val row = legacy(png("gradient"))
+        val item = ImageItem.SuzuResource(row.id, File(images, row.filename), row.format, false, row.filename, "image/png")
+        val delivered = java.util.concurrent.LinkedBlockingQueue<Uri>()
+        val local = object : ContextWrapper(context) {
+            override fun startActivity(intent: Intent) {
+                delivered.add(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM)!!)
+            }
+        }
+        fun send(): Uri {
+            val sender = ImageSender(local)
+            try {
+                sender.executeDirectShare(item, target) {}
+                return delivered.poll(8, TimeUnit.SECONDS)!!
+            } finally { sender.destroy() }
+        }
+        val uri = send()
+        val uid = context.packageManager.getPackageUid(target, 0)
+        fun granted() = context.checkUriPermission(uri, -1, uid, Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0
+        assertTrue(granted())
+        kotlinx.coroutines.delay(8000)
+        assertEquals(uri, send())
+        kotlinx.coroutines.delay(55000)
+        assertTrue("first timer revoked the later grant", granted())
+        kotlinx.coroutines.delay(8000)
+        assertFalse(granted())
     }
 
     @Test fun acceptedCommandCannotForwardAfterSenderIsDestroyed() =

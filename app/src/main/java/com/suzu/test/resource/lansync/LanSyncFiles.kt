@@ -31,17 +31,18 @@ import java.util.zip.ZipFile
 internal class LanSyncFiles(private val context: Context, private val db: SuzuDatabase) {
     private val resourceDir = File(context.filesDir, "resources")
 
-    suspend fun verify(rows: List<ResourceEntity>, originals: Map<Long, JSONObject>): List<Boolean> {
-        return rows.mapSyncFiles { resource ->
+    suspend fun skipped(rows: Collection<ResourceEntity>, originals: Map<Long, String>): Set<String> {
+        return rows.toList().mapSyncFiles { resource ->
             val job = currentCoroutineContext()
             job.ensureActive()
             val asset = WireOriginals.asset(resource, originals)
             val file = resourceFile(asset.filename)
-            try {
+            val valid = try {
                 file.isFile && file.length() > 0 && file.length() == asset.byteSize &&
                     file.inputStream().buffered().use { ResourceHasher.fileMd5(it, job::ensureActive) } == asset.fileMd5
             } catch (_: IOException) { false }
-        }
+            resource.syncKey.takeUnless { valid }
+        }.filterNotNullTo(linkedSetOf())
     }
 
     suspend fun export(file: File, send: SyncAssets, streaming: Boolean) {

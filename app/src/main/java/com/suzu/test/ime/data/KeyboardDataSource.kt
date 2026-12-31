@@ -5,8 +5,8 @@ import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.log.TestLog
+import com.suzu.test.resource.LibraryTabs
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -14,14 +14,13 @@ class KeyboardDataSource(private val context: Context) {
 
     companion object {
         private const val MODULE = "KeyboardDataSource"
-        private const val RECENT_LIMIT = 200
     }
 
     private val resourcesDir = File(context.filesDir, "resources").apply {
         if (!exists()) mkdirs()
     }
 
-    suspend fun loadResources(tabKey: String): List<ImageItem> = withContext(Dispatchers.IO) {
+    suspend fun loadResources(tabKey: String, limit: Int = -1): List<ImageItem> = withContext(Dispatchers.IO) {
         val list = mutableListOf<ImageItem>()
         try {
             val db = DatabaseProvider.getDatabase(context)
@@ -29,7 +28,7 @@ class KeyboardDataSource(private val context: Context) {
                 tabKey == "SEARCH" -> {
                     val query = com.suzu.test.floating.ImeSearchStateHolder.searchQuery.value
                     if (!query.isNullOrBlank()) {
-                        val all = db.resourceDao().getAllResourcesOrdered().first()
+                        val all = LibraryTabs.load(context, db, "ALL")
                         val scope = com.suzu.test.floating.FloatingBallConfig.getSearchBarScope(context)
                         val categoryMap = if (scope != com.suzu.test.floating.FloatingBallConfig.SEARCH_SCOPE_TAG_ONLY) {
                             db.resourceCategoryDao().getAllResourceCategoryNames()
@@ -47,17 +46,7 @@ class KeyboardDataSource(private val context: Context) {
                         emptyList()
                     }
                 }
-                tabKey == "RECENT" -> {
-                    db.resourceDao().getRecentResourcesFlow(RECENT_LIMIT).first()
-                }
-                tabKey == "ALL" -> {
-                    db.resourceDao().getAllResourcesOrdered().first()
-                }
-                tabKey.startsWith("cat:") -> {
-                    val catId = tabKey.removePrefix("cat:").toLongOrNull() ?: 0L
-                    db.resourceCategoryDao().getResourcesForCategory(catId).first()
-                }
-                else -> emptyList()
+                else -> LibraryTabs.load(context, db, tabKey, limit)
             }
 
             for (entity in entities) {

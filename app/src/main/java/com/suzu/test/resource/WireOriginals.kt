@@ -15,13 +15,13 @@ internal object WireOriginals {
         .put("width", row.width).put("height", row.height).put("size", row.byteSize)
         .toString()
 
-    suspend fun read(database: SuzuDatabase): Map<Long, JSONObject> =
+    suspend fun read(database: SuzuDatabase): Map<Long, String> =
         database.lanSyncStateDao().readGroup("$PREFIX*").associate {
-            it.key.removePrefix(PREFIX).toLong() to JSONObject(it.value)
+            it.key.removePrefix(PREFIX).toLong() to it.value
         }
 
-    fun asset(row: ResourceEntity, originals: Map<Long, JSONObject>): ResourceEntity {
-        val original = originals[row.id] ?: return row
+    fun asset(row: ResourceEntity, originals: Map<Long, String>): ResourceEntity {
+        val original = originals[row.id]?.let(::JSONObject) ?: return row
         if (original.getString("key") != row.syncKey) return row
         return row.copy(
             filename = original.getString("name"), format = original.getString("format"),

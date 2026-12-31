@@ -15,14 +15,17 @@ import com.suzu.test.accessibility.TestAccessibilityService
 import com.suzu.test.ime.ImageAdapter
 import com.suzu.test.ime.ImageItem
 import com.suzu.test.ime.TestImageIME
-import com.suzu.test.ime.data.ResourceGridLoader
+import com.suzu.test.ime.data.KeyboardDataSource
 import com.suzu.test.ime.sender.ImageSender
 import com.suzu.test.log.TestLog
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 
 /** A manually enabled, non-focusable experiment, independent of the production overlays. */
 class StandaloneSendTestOverlay(private val service: TestAccessibilityService) {
     private val wm = service.getSystemService(WindowManager::class.java)
-    private val loader = ResourceGridLoader(service)
+    private val scope = MainScope()
     private val sender = ImageSender(service)
     private var closed = false
     private val attempts = OverlaySendAttempt()
@@ -80,7 +83,8 @@ class StandaloneSendTestOverlay(private val service: TestAccessibilityService) {
     fun show() {
         wm.addView(root, params)
         attached = true
-        loader.loadResources { items ->
+        scope.launch {
+            val items = KeyboardDataSource(service).loadResources("ALL", limit = 200)
             if (!closed) {
                 adapter.submitList(items)
                 if (items.isEmpty()) status.text = "图库为空，请先导入表情。"
@@ -166,7 +170,7 @@ class StandaloneSendTestOverlay(private val service: TestAccessibilityService) {
             attached = false
         }
         grid.adapter = null
-        loader.destroy()
+        scope.cancel()
         sender.destroy()
     }
 

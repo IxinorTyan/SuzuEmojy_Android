@@ -16,9 +16,11 @@ object PackageIcons {
         .digest(bytes).joinToString("") { "%02x".format(it) }
 
     suspend fun sourceFile(context: Context, database: SuzuDatabase, value: String?): File? =
-        when (val icon = CategoryIconResolver.resolve(value)) {
-            is CategoryIconResult.Resource -> database.resourceDao().getById(icon.resourceId)
-                ?.let { File(context.filesDir, "resources/${it.filename}") }
+        sourceFile(context, CategoryIconResolver.resolve(value)) { database.resourceDao().getById(it)?.filename }
+
+    internal suspend fun sourceFile(context: Context, icon: CategoryIconResult, filename: suspend (Long) -> String?): File? =
+        when (icon) {
+            is CategoryIconResult.Resource -> filename(icon.resourceId)?.let { File(context.filesDir, "resources/$it") }
             is CategoryIconResult.ImageFile -> File(context.filesDir, icon.relativePath)
             else -> null
         }
