@@ -74,6 +74,8 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 
 连续对账回归：`SyncContinuityTest` 在两个独立 Room 内存库与私有目录间交换实际 ZIP。大图库用 1,862 张 3×3 合成 PNG，跨两批回收 257 张，双向各新增一张后在主端提交时断开，重试只补缺图。另一用例连续 19 轮，覆盖双端编辑、三次丢失提交确认、单端重排和坏图恢复。各轮核对历史、资源引用和暂存记录。这里验证条目数量和一致性，不代表真机吞吐或真实网络表现。
 
+空间与内存回归：旧版和流式同步均在下载后按展开总量检查剩余空间，旧版仍受单文件 48 MiB 和总量 2 GiB 限制。图标导出只保留文件引用、长度和摘要，写 ZIP 时分块复核；导入分块校验。`SyncExecutorTest` 模拟暂存空间不足，并限制隔离数据库页数触发 SQLite 写满。`SyncContinuityTest` 覆盖 13 个各约 16 MiB 的 GIF 图标往返、首次同步后 10 次替换和 90 次无变化同步。历史仅保留最近两版；回收目录保留实际删除的原图，无变化同步不增加副本，未设置自动清除期限。
+
 回归：隔离包运行 `PackageOrderTest`、`ImportIdentityIndexTest`；`LanSyncWindowsTest` 需要 Windows 测试进程提供配对参数，未提供时会跳过。双向对账和大文件分别使用 `SUZU_LAN_RECONCILIATION_TEST=1`（`syncFixture`、`retryFixture`）和 `SUZU_LAN_STREAMING_TEST=1`（`streamFixture`）启动 [Windows 测试服务](RESOURCE_PACKAGE.md)。
 
 ## 接下来要收敛的边界

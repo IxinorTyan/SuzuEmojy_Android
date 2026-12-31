@@ -33,7 +33,12 @@ class SyncExecutorTest {
     private val app = InstrumentationRegistry.getInstrumentation().targetContext
     private val root = kotlin.io.path.createTempDirectory(app.cacheDir.toPath()).toFile()
     private val cache = File(root, "transfers").apply { mkdirs() }
-    private val local = object : ContextWrapper(app) { override fun getFilesDir() = root }
+    private var space = Long.MAX_VALUE
+    private val local = object : ContextWrapper(app) {
+        override fun getFilesDir(): File = object : File(root.path) {
+            override fun getUsableSpace() = minOf(space, super.getUsableSpace())
+        }
+    }
     private val remote = object : ContextWrapper(app) {
         override fun getFilesDir() = File(root, "remote").apply { mkdirs() }
     }
@@ -89,6 +94,45 @@ class SyncExecutorTest {
         assertTrue(state.readGroup("android.sync.*").isEmpty())
         assertTrue(state.readGroup("android.history.*").isEmpty())
         assertTrue(state.readGroup("revision:*").isEmpty())
+    }
+
+    private suspend fun insufficientSpace(stream: Boolean) {
+        val error = runCatching {
+            round(object : Exchange() {
+                override val streaming = stream
+                override suspend fun receive(destination: File) {
+                    super.receive(destination)
+                    space = 1 // The archive fits, but the extracted assets do not.
+                }
+            })
+        }.exceptionOrNull()
+        assertEquals("手机暂存空间不足。", error?.message)
+        assertTrue(receipts.isEmpty())
+        assertNotCommitted()
+    }
+
+    @Test fun legacyPackageMustFitAfterDownload() = runBlocking { insufficientSpace(false) }
+    @Test fun streamingPackageMustFitAfterDownload() = runBlocking { insufficientSpace(true) }
+
+    @Test fun sqliteFullDuringCommitRollsBackHistoryAndStagedFiles() = runBlocking {
+        val sqlite = db.openHelper.writableDatabase
+        sqlite.execSQL("CREATE TABLE pressure (payload BLOB)")
+        sqlite.execSQL("""CREATE TRIGGER pressure_on_revision AFTER INSERT ON lan_sync_state
+            WHEN NEW.`key` GLOB 'revision:*'
+            BEGIN INSERT INTO pressure VALUES(zeroblob(1048576)); END""")
+        val error = runCatching {
+            round(object : Exchange() {
+                override suspend fun awaitCommit() {
+                    val pages = sqlite.query("PRAGMA page_count").use { it.moveToFirst(); it.getLong(0) }
+                    sqlite.query("PRAGMA max_page_count=$pages").use { it.moveToFirst(); assertEquals(pages, it.getLong(0)) }
+                }
+            })
+        }.exceptionOrNull()
+        assertTrue(error.toString(), error is SyncExecutor.CommitFailure && !error.applied)
+        assertTrue(error?.cause.toString(), error?.cause is android.database.sqlite.SQLiteFullException)
+        assertEquals(listOf(false), receipts)
+        assertNotCommitted()
+        assertTrue(db.categoryDao().getAllCategories().isEmpty())
     }
 
     @Test fun cancellationDuringValidationAbortsStagedFilesWithoutReceipt() = runBlocking {

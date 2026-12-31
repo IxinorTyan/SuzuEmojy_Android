@@ -5,9 +5,13 @@ import android.graphics.BitmapFactory
 import com.suzu.test.db.CategoryIconResolver
 import com.suzu.test.db.CategoryIconResult
 import com.suzu.test.db.SuzuDatabase
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
+import java.io.InputStream
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -31,26 +35,33 @@ object PackageIcons {
             is CategoryIconResult.Text -> true
             is CategoryIconResult.Default -> false
             else -> sourceFile(context, database, value)?.let { file ->
-                runCatching { validateImage(file.readBytes()); true }.getOrDefault(false)
+                runCatching { file.inputStream().use(::validateImage); true }.getOrDefault(false)
             } ?: false
         }
 
-    suspend fun pack(value: String?, assets: MutableMap<String, ByteArray>, source: suspend () -> File?): JSONObject? {
+    internal class Attachment(val file: File, val size: Long, val hash: String) {
+        suspend fun writeTo(output: OutputStream) {
+            val actual = file.inputStream().use { copyAndHash(it, size, output) }
+            check(actual == hash) { "图库资源或图标已变化，请重新同步。" }
+        }
+    }
+
+    internal suspend fun pack(value: String?, assets: MutableMap<String, Attachment>, source: suspend () -> File?): JSONObject? {
         when (val icon = CategoryIconResolver.resolve(value)) {
             is CategoryIconResult.Default -> return null
             is CategoryIconResult.Text -> return JSONObject().put("type", "text").put("text", icon.content)
             else -> Unit
         }
         val file = source() ?: return null
-        val bytes = file.readBytes()
-        validateImage(bytes)
+        file.inputStream().use(::validateImage)
         val suffix = file.extension.lowercase()
         require(suffix in setOf("png", "gif", "jpg", "jpeg", "webp", "bmp")) { "不支持的图标格式" }
-        val hash = sha256(bytes)
+        val size = file.length()
+        val hash = file.inputStream().use { copyAndHash(it, size) }
         val path = "icons/$hash.$suffix"
-        assets[path] = bytes
+        assets[path] = Attachment(file, size, hash)
         return JSONObject().put("type", "image").put("asset_path", path)
-            .put("asset_size", bytes.size).put("asset_sha256", hash)
+            .put("asset_size", size).put("asset_sha256", hash)
     }
 
     /** Content-addressed icon files may have been adopted by another local edit. */
@@ -91,16 +102,19 @@ object PackageIcons {
                 val suffix = path.substringAfterLast('.').lowercase()
                 require(suffix in setOf("png", "gif", "jpg", "jpeg", "webp", "bmp")) { "不支持的图标格式" }
                 val entry = zip.getEntry(path) ?: error("图标文件缺失")
-                val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                require(bytes.size.toLong() == icon.getLong("asset_size") && sha256(bytes) == icon.getString("asset_sha256")) { "图标校验失败" }
-                validateImage(bytes)
-                val name = "${sha256(bytes)}.$suffix"
+                require(entry.size == icon.getLong("asset_size")) { "图标校验失败" }
+                val hash = zip.getInputStream(entry).use { copyAndHash(it, entry.size) }
+                require(hash == icon.getString("asset_sha256")) { "图标校验失败" }
+                zip.getInputStream(entry).use(::validateImage)
+                val name = "$hash.$suffix"
                 val target = targets.resolve(name)
                 target.parentFile?.mkdirs()
                 if (!target.exists()) {
                     created?.add(target)
                     try {
-                        target.writeBytes(bytes)
+                        zip.getInputStream(entry).use { input ->
+                            target.outputStream().use { output -> input.copyTo(output, 65_536) }
+                        }
                     } catch (e: Exception) {
                         target.delete()
                         throw e
@@ -112,23 +126,31 @@ object PackageIcons {
         }
     }
 
-    internal fun iconDigest(file: File): String {
+    internal suspend fun iconDigest(file: File): String {
         if (!file.isFile || file.length() !in 1..(48L shl 20)) throw IOException("同步图标不可读取或超出大小限制。")
+        return file.inputStream().use { copyAndHash(it, file.length()) }
+    }
+
+    private suspend fun copyAndHash(input: InputStream, size: Long, output: OutputStream? = null): String {
         val sha = MessageDigest.getInstance("SHA-256")
-        file.inputStream().use { input ->
-            val buffer = ByteArray(65_536)
-            while (true) {
-                val count = input.read(buffer)
-                if (count < 0) break
-                sha.update(buffer, 0, count)
-            }
+        val job = currentCoroutineContext()
+        val buffer = ByteArray(65_536)
+        var remaining = size
+        while (remaining > 0) {
+            job.ensureActive()
+            val count = input.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+            if (count <= 0) throw IOException("图标大小不符")
+            sha.update(buffer, 0, count)
+            output?.write(buffer, 0, count)
+            remaining -= count
         }
+        if (input.read() != -1) throw IOException("图标大小不符")
         return sha.digest().joinToString("") { "%02x".format(it) }
     }
 
-    private fun validateImage(bytes: ByteArray) {
+    private fun validateImage(input: InputStream) {
         val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, options)
+        BitmapFactory.decodeStream(input, null, options)
         require(options.outWidth > 0 && options.outHeight > 0) { "图标图片无法解码" }
     }
 }

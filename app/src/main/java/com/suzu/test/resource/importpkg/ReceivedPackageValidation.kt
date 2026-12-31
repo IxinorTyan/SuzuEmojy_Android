@@ -37,7 +37,7 @@ internal object ReceivedPackageValidation {
         }
     }
 
-    fun checkEntries(zip: ZipFile, availableForStreaming: Long? = null) {
+    fun checkEntries(zip: ZipFile, streaming: Boolean = false, available: Long = Long.MAX_VALUE) {
         if (zip.size() !in 2..MAX_ENTRIES) throw IOException("资源包的条目数量超出限制。")
         val names = HashSet<String>()
         var total = 0L
@@ -47,10 +47,10 @@ internal object ReceivedPackageValidation {
                 path.split('/').any { it.isEmpty() || it == "." || it == ".." } ||
                 !names.add(path.lowercase(Locale.ROOT))) throw IOException("资源包路径无效或重复。")
             val limit = if (path == "manifest.json" || path == "catalog.json") MAX_METADATA
-                else if (availableForStreaming != null && safeAsset.matches(path)) Long.MAX_VALUE else MAX_ASSET
+                else if (streaming && safeAsset.matches(path)) Long.MAX_VALUE else MAX_ASSET
             if (entry.size !in 0..limit) throw IOException("资源包条目大小超出限制：$path")
-            if (entry.size > (availableForStreaming ?: MAX_PACKAGE) - total)
-                throw IOException(if (availableForStreaming == null) "资源包展开后超过 2 GiB。" else "手机暂存空间不足。")
+            if (!streaming && entry.size > MAX_PACKAGE - total) throw IOException("资源包展开后超过 2 GiB。")
+            if (entry.size > available - total) throw IOException("手机暂存空间不足。")
             total += entry.size
         }
     }

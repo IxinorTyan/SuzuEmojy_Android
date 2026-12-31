@@ -146,7 +146,7 @@ class ResourcePackageExportService(
         }
 
         onProgress?.invoke(PackageExportProgress(PackageExportStage.CATALOG))
-        val iconAssets = linkedMapOf<String, ByteArray>()
+        val iconAssets = linkedMapOf<String, PackageIcons.Attachment>()
         val warnings = JSONArray()
         val categoriesJson = JSONArray().apply {
             exportCategories.forEachIndexed { index, category ->
@@ -203,7 +203,7 @@ class ResourcePackageExportService(
             .put("export_scope", if (exportAll) "all" else "categories")
             .put("includes_keywords", exportAll)
             .put("icon_assets", iconAssets.size)
-            .put("total_icon_bytes", iconAssets.values.sumOf { it.size.toLong() })
+            .put("total_icon_bytes", iconAssets.values.sumOf { it.size })
             .put("warnings", warnings)
             .put("package_id", UUID.randomUUID().toString())
             .put("exporter", "pe")
@@ -298,7 +298,7 @@ class ResourcePackageExportService(
         manifest: JSONObject,
         catalog: JSONObject,
         resources: List<ExportedResource>,
-        iconAssets: Map<String, ByteArray>,
+        iconAssets: Map<String, PackageIcons.Attachment>,
         streaming: Boolean,
         onProgress: ((PackageExportProgress) -> Unit)?
     ) {
@@ -308,9 +308,11 @@ class ResourcePackageExportService(
             ZipOutputStream(stream).use { zip ->
                 putEntry(zip, "manifest.json", manifest.toString(2).toByteArray(Charsets.UTF_8))
                 putEntry(zip, "catalog.json", catalog.toString(2).toByteArray(Charsets.UTF_8))
-                iconAssets.forEach { (path, bytes) ->
+                iconAssets.forEach { (path, icon) ->
                     currentCoroutineContext().ensureActive()
-                    putEntry(zip, path, bytes)
+                    zip.putNextEntry(ZipEntry(path))
+                    icon.writeTo(zip)
+                    zip.closeEntry()
                 }
                 
                 if (streaming) zip.setLevel(java.util.zip.Deflater.NO_COMPRESSION)

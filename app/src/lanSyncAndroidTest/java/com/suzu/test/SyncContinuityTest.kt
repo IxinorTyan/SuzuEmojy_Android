@@ -208,4 +208,53 @@ class SyncContinuityTest {
         assertEquals(listOf(last), round().other.target.resources.map { it.key })
         assertEquals(listOf(last), round().other.target.resources.map { it.key })
     }
+
+    @Test fun unchangedRoundsDoNotAccumulateHistoryOrTrash() = runBlocking {
+        var active = host.add(1)
+        round(setOf(active.syncKey))
+        val prefix = SyncHistory.prefix(host.library.device())
+        val trash = File(phone.dir, "lan-sync-trash")
+        var retiredBytes = 0L
+        repeat(10) { batch ->
+            host.remove(active.syncKey)
+            retiredBytes += active.byteSize
+            active = host.add(batch + 2)
+            val revision = round(setOf(active.syncKey)).other.revision
+            val current = phone.db.lanSyncStateDao().readGroup("$prefix:$revision:*").single().value
+            repeat(9) {
+                round()
+                val saved = phone.db.lanSyncStateDao().readGroup("$prefix:*")
+                assertEquals(listOf(current, current), saved.map { it.value })
+                val files = trash.walkTopDown().filter { it.isFile }.toList()
+                assertEquals(batch + 1, files.size)
+                assertEquals(retiredBytes, files.sumOf { it.length() })
+            }
+        }
+    }
+
+    @Test fun largeImageIconsRoundTripWithoutChangingBytes() = runBlocking {
+        val icons = File(host.dir, "category_icons").apply { mkdirs() }
+        val gif = android.util.Base64.decode("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7", 0)
+        val expected = (1..13).map { n ->
+            val file = File(icons, "$n.gif")
+            file.outputStream().buffered().use { out ->
+                out.write(gif, 0, gif.size - 1)
+                out.write(0x21)
+                out.write(0xfe)
+                val block = ByteArray(256) { n.toByte() }.apply { this[0] = 0xff.toByte() }
+                repeat(65536) { out.write(block) }
+                out.write(0)
+                out.write(0x3b)
+            }
+            host.db.categoryDao().append("icon$n", "file:category_icons/$n.gif")
+            file.inputStream().use(ResourceHasher::fileMd5)
+        }
+        val result = round()
+        assertEquals(expected.size, result.other.receive.icons.size)
+        val actual = phone.db.categoryDao().getAllCategories().map {
+            File(phone.dir, it.iconPath!!.removePrefix("file:")).inputStream().use(ResourceHasher::fileMd5)
+        }
+        assertEquals(expected, actual)
+        assertTrue(!round().other.receive.any)
+    }
 }

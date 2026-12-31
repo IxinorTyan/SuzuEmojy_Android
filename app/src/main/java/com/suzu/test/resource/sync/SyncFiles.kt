@@ -40,7 +40,7 @@ internal class SyncFiles(private val context: Context, private val db: SuzuDatab
 
     suspend fun export(before: AndroidSyncLibrary.Capture, file: File, send: SyncAssets, streaming: Boolean) {
         ResourcePackageExportService(context, db).exportForSync(Uri.fromFile(file), before.select(send), streaming)
-        ZipFile(file).use { ReceivedPackageValidation.checkEntries(it, if (streaming) Long.MAX_VALUE else null) }
+        ZipFile(file).use { ReceivedPackageValidation.checkEntries(it, streaming) }
     }
 
     /** Prepare and validate all files before either device mutates its library. */
@@ -62,7 +62,7 @@ internal class SyncFiles(private val context: Context, private val db: SuzuDatab
             if (stage != null) recovery.begin(stage)
             val staged = mutableMapOf<String, JSONObject>()
             if (incoming != null) ZipFile(incoming).use { zip ->
-                ReceivedPackageValidation.checkEntries(zip, if (streaming) context.filesDir.usableSpace else null)
+                ReceivedPackageValidation.checkEntries(zip, streaming, context.filesDir.usableSpace)
                 val manifest = JSONObject(metadata(zip, "manifest.json"))
                 require(manifest.getInt("format_version") == 1) { "收到不支持的资源包。" }
                 val catalog = JSONObject(metadata(zip, "catalog.json"))
@@ -180,7 +180,7 @@ internal class SyncFiles(private val context: Context, private val db: SuzuDatab
     private fun metadata(zip: ZipFile, entry: String): String =
         ReceivedPackageValidation.readMetadata(zip, zip.getEntry(entry) ?: error("资源包缺少 $entry")).toString(Charsets.UTF_8)
 
-    private fun verifyIcon(file: File, asset: String) {
+    private suspend fun verifyIcon(file: File, asset: String) {
         require(asset.startsWith("icons/${PackageIcons.iconDigest(file)}.")) { "分组图标校验失败。" }
     }
 }
