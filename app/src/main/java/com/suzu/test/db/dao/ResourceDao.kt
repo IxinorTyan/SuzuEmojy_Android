@@ -34,6 +34,9 @@ interface ResourceDao {
     @Query("SELECT * FROM resources WHERE filename = :filename")
     suspend fun getByFilename(filename: String): ResourceEntity?
 
+    @Query("SELECT filename FROM resources WHERE filename IN (:names)")
+    suspend fun referencedFilenames(names: List<String>): List<String>
+
     @Query("SELECT * FROM resources WHERE sync_key = :syncKey")
     suspend fun getBySyncKey(syncKey: String): ResourceEntity?
 

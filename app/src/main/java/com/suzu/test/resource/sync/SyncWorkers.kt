@@ -1,4 +1,4 @@
-package com.suzu.test.resource.lansync
+package com.suzu.test.resource.sync
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async

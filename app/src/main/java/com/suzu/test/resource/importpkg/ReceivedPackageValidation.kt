@@ -1,7 +1,6 @@
 package com.suzu.test.resource.importpkg
 
 import android.graphics.BitmapFactory
-import com.suzu.test.resource.lansync.LanSyncClient
 import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -15,6 +14,7 @@ import java.util.zip.ZipEntry
 
 /** Stricter bounds and per-asset integrity checks for packages arriving over the network. */
 internal object ReceivedPackageValidation {
+    const val MAX_PACKAGE = 2L * 1024 * 1024 * 1024
     private const val MAX_METADATA = 16L * 1024 * 1024
     private const val MAX_ASSET = 48L * 1024 * 1024
     private const val MAX_PIXELS = 16_000_000L
@@ -49,7 +49,7 @@ internal object ReceivedPackageValidation {
             val limit = if (path == "manifest.json" || path == "catalog.json") MAX_METADATA
                 else if (availableForStreaming != null && safeAsset.matches(path)) Long.MAX_VALUE else MAX_ASSET
             if (entry.size !in 0..limit) throw IOException("资源包条目大小超出限制：$path")
-            if (entry.size > (availableForStreaming ?: LanSyncClient.MAX_PACKAGE) - total)
+            if (entry.size > (availableForStreaming ?: MAX_PACKAGE) - total)
                 throw IOException(if (availableForStreaming == null) "资源包展开后超过 2 GiB。" else "手机暂存空间不足。")
             total += entry.size
         }

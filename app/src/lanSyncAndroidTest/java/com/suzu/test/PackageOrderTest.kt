@@ -19,7 +19,7 @@ import com.suzu.test.resource.exportpkg.PackageExportProgress
 import com.suzu.test.resource.exportpkg.PackageExportStage
 import com.suzu.test.resource.exportpkg.ResourcePackageExportService
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
-import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
+import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.sync.SyncAssets
 import com.suzu.test.resource.sync.SyncPlan
 import kotlinx.coroutines.CompletableDeferred
@@ -45,7 +45,7 @@ class PackageOrderTest {
         val local = object : ContextWrapper(context) { override fun getFilesDir() = root }
         try {
             val image = ResourceImportService(local, db).import(png(Color.RED))
-            val library = LanSyncAndroidLibrary(local, db)
+            val library = AndroidSyncLibrary(local, db)
             val device = library.device()
             val peer = "3".repeat(32)
             val before = library.capture(device, peer)
@@ -128,8 +128,8 @@ class PackageOrderTest {
             val importer = ResourceImportService(local, source)
             val accepted = importer.import(png(Color.GREEN)).syncKey
             val rejected = importer.import(png(Color.RED)).syncKey
-            val remote = LanSyncAndroidLibrary(local, source)
-            val library = LanSyncAndroidLibrary(local, target)
+            val remote = AndroidSyncLibrary(local, source)
+            val library = AndroidSyncLibrary(local, target)
             val device = library.device()
             val peer = remote.device()
             val before = library.capture(device, peer)
@@ -161,7 +161,7 @@ class PackageOrderTest {
             val id = ResourceImportService(local, db).import(png(Color.RED)).resourceId
             val groups = db.categoryDao()
             groups.append("first", "res:$id")
-            val library = LanSyncAndroidLibrary(local, db)
+            val library = AndroidSyncLibrary(local, db)
             val device = library.device()
             val peer = "2".repeat(32)
             val before = library.capture(device, peer)
@@ -238,7 +238,7 @@ class PackageOrderTest {
             links.addResourceToCategory(ResourceCategoryEntity(ids.last(), group, 20))
             val middle = ids[1]
             links.addResourcesToCategoryBatch(listOf(middle), other)
-            val library = LanSyncAndroidLibrary(context, db)
+            val library = AndroidSyncLibrary(context, db)
             val device = library.device()
             val peer = "1".repeat(32)
             val before = library.capture(device, peer).library

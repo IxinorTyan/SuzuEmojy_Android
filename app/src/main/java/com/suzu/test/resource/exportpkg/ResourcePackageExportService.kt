@@ -9,7 +9,7 @@ import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.WireOriginals
-import com.suzu.test.resource.lansync.mapSyncFiles
+import com.suzu.test.resource.sync.mapSyncFiles
 import com.suzu.test.resource.sync.SyncAssets
 import com.suzu.test.resource.sync.SyncKey
 import kotlinx.coroutines.currentCoroutineContext

@@ -16,4 +16,7 @@ interface LanSyncStateDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun write(value: LanSyncStateEntity)
+
+    @Query("DELETE FROM lan_sync_state WHERE `key` = :key")
+    suspend fun remove(key: String)
 }

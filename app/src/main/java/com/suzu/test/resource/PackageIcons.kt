@@ -7,6 +7,7 @@ import com.suzu.test.db.CategoryIconResult
 import com.suzu.test.db.SuzuDatabase
 import org.json.JSONObject
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.util.zip.ZipFile
 
@@ -55,13 +56,33 @@ object PackageIcons {
     }
 
     /** Content-addressed icon files may have been adopted by another local edit. */
-    suspend fun discardUnused(database: SuzuDatabase, created: List<File>) {
+    suspend fun discardUnused(database: SuzuDatabase, created: List<File>): Boolean {
         val referenced = database.categoryDao().getAllCategories().mapNotNull { it.iconPath }.toSet()
-        created.filter { "file:category_icons/${it.name}" !in referenced }.forEach { it.delete() }
+        var cleared = true
+        for (file in created) {
+            if ("file:category_icons/${file.name}" !in referenced && !file.delete() && file.exists()) cleared = false
+        }
+        return cleared
+    }
+
+    /** One lookup per import, including icons no longer selected by any group. */
+    internal class Targets(private val context: Context, private val newFilePrefix: String = "",
+                           private val lookup: suspend () -> Map<String, File>) {
+        private var committed: Map<String, File>? = null
+
+        suspend fun resolve(name: String): File {
+            val original = File(context.filesDir, "category_icons/$name")
+            if (original.isFile) return original
+            val files = committed ?: lookup().also { committed = it }
+            val candidate = files[name]
+            if (candidate != null && candidate.isFile && candidate.length() in 1..(48L shl 20) &&
+                iconDigest(candidate) == name.substringBefore('.')) return candidate
+            return File(original.parentFile, newFilePrefix + name)
+        }
     }
 
     /** Validate before publishing; the caller removes newly created files on failure. */
-    fun restore(context: Context, zip: ZipFile, icon: JSONObject?, created: MutableList<File>): String? {
+    internal suspend fun restore(targets: Targets, zip: ZipFile, icon: JSONObject?, created: MutableList<File>? = null): String? {
         if (icon == null) return null
         return when (icon.getString("type")) {
             "default" -> null
@@ -75,11 +96,11 @@ object PackageIcons {
                 val bytes = zip.getInputStream(entry).use { it.readBytes() }
                 require(bytes.size.toLong() == icon.getLong("asset_size") && sha256(bytes) == icon.getString("asset_sha256")) { "图标校验失败" }
                 validateImage(bytes)
-                val relativePath = "category_icons/${sha256(bytes)}.$suffix"
-                val target = File(context.filesDir, relativePath)
+                val name = "${sha256(bytes)}.$suffix"
+                val target = targets.resolve(name)
                 target.parentFile?.mkdirs()
                 if (!target.exists()) {
-                    created.add(target)
+                    created?.add(target)
                     try {
                         target.writeBytes(bytes)
                     } catch (e: Exception) {
@@ -87,10 +108,24 @@ object PackageIcons {
                         throw e
                     }
                 }
-                "file:$relativePath"
+                "file:category_icons/${target.name}"
             }
             else -> error("不支持的图标类型")
         }
+    }
+
+    internal fun iconDigest(file: File): String {
+        if (!file.isFile || file.length() !in 1..(48L shl 20)) throw IOException("同步图标不可读取或超出大小限制。")
+        val sha = MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(65_536)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                sha.update(buffer, 0, count)
+            }
+        }
+        return sha.digest().joinToString("") { "%02x".format(it) }
     }
 
     private fun validateImage(bytes: ByteArray) {

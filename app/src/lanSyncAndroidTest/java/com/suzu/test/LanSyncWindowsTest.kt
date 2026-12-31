@@ -19,7 +19,7 @@ import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.lansync.LanPairing
 import com.suzu.test.resource.lansync.LanReconciliation
-import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
+import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.lansync.LanSyncClient
 import com.suzu.test.resource.lansync.LanTransfer
 import kotlinx.coroutines.runBlocking
@@ -49,7 +49,7 @@ class LanSyncWindowsTest {
                 client.pair(LanPairing.qr(checkNotNull(qr)))
                 assertTrue(client.streamingSync)
                 client.confirm()
-                val sync = LanReconciliation(LanSyncAndroidLibrary(context, db), context.cacheDir)
+                val sync = LanReconciliation(AndroidSyncLibrary(context, db), context.cacheDir)
                 suspend fun round(): String {
                     accept(client, LanTransfer.SYNC, fromComputer = false)
                     return sync.run(client) { _, _ -> }
@@ -112,7 +112,7 @@ class LanSyncWindowsTest {
             val initial = importer.importSynced(gif, "f:${ResourceHasher.fileMd5(gif)}")
             val phoneGroup = db.categoryDao().insertCategory(CategoryEntity(name = "手机初始", iconPath = "res:${initial.resourceId}"))
             db.resourceCategoryDao().addResourceToCategory(ResourceCategoryEntity(initial.resourceId, phoneGroup))
-            val sync = LanReconciliation(LanSyncAndroidLibrary(context, db), context.cacheDir)
+            val sync = LanReconciliation(AndroidSyncLibrary(context, db), context.cacheDir)
             suspend fun round(client: LanSyncClient, windows: Boolean = false) {
                 accept(client, LanTransfer.SYNC, fromComputer = windows)
                 assertEquals("两端同步完成。", sync.run(client) { _, _ -> })

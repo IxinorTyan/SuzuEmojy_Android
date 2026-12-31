@@ -55,8 +55,11 @@ Android 版继续使用现有的单一 `:app` 模块。先用实际业务边界�
 - 分组展示、预加载、导出和同步沿用资源的全局顺序（`resources.sort_order ASC, id DESC`）。旧关系排序值只为兼容保留。用两条排序值为 10、20 的关系测试：原图库页、详情页、批量分别写入 21、9、9，三者展示和清单相同；统一后均写入 9。调整显示顺序请使用 `ResourceDao`。恢复旧包、保序包和局域网合并仍按各自格式写入关系。
 - `resource/sync` 中的 `SyncKey` 统一 PNG 像素和 GIF 原文件标识；`SyncLibrary` 表达有序清单，`SyncAssets` 计算缺失图片和图标，`SyncPlan` 校验目标分组映射、待传资源和跳过项。跳过的图片不算删除。局域网仍由 Windows 根据共同版本三方合并，冲突按原规则由电脑裁决。
 - `LanReconciliation` 负责消息和传输；`SyncPlan.resourceChanges` 根据本地顺序和已校验清单决定删除、保留和最终排列，独立于文件和 Room。
-- `LanSyncAndroidLibrary` 首次和提交前的文件校验都在 Room 写事务外完成。提交事务内重新比对分组、资源、关联、版本和保留原图记录，使用次数和最后使用时间沿用最新值。分组、资源、关联、版本号和分组映射一起提交。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。
-- `LanSyncFiles` 负责 ZIP、校验和文件生命周期。暂存资源按同步键登记，提交后清掉最终跳过的文件，事务失败则清掉本次暂存。共享图标和本地导包共用 `PackageIcons.discardUnused`，中断时保留已被分组引用的图标。
+- `resource/sync/AndroidSyncLibrary` 首次和提交前的文件校验都在 Room 写事务外完成。提交事务内重新比对分组、资源、关联、版本和保留原图记录，使用次数和最后使用时间沿用最新值。分组、资源、关联、版本号和分组映射一起提交。自动缩小有同步历史的图片时，`WireOriginals` 保留原图身份，详见 [图库清洗](library-refurbish.md)。
+- `SyncFiles` 负责 ZIP 和校验，`SyncWorkers` 提供并行文件处理，旧版资源包的 2 GiB 上限由 `ReceivedPackageValidation` 定义。图库和导入导出不引用局域网客户端。原有数据库表名、版本键、回收目录和双端协议保留。
+- `SyncFileRecovery` 在接收图片或新图标前登记批次号和进程标识。图库事务同时移除暂存标记，按每批 256 个文件登记需移到 `lan-sync-trash/<版本号>` 的旧图。提交后文件移动或索引清理失败时保留记录，下次启动重试。启动只回收其他进程遗留的已登记批次，保留仍有引用的文件。旧版本未登记的文件不按前缀猜测删除。中断后重新同步仍走原有版本对账。
+
+进程重启回归：在隔离模拟器运行 `SyncRecoveryTest#restart`，传入 `-e recoveryPhase stage` 或 `-e recoveryPhase afterCommitted`。待 `run-as com.tencent.qqpinyin.suzu.lansynctest cat files/sync-restart-test/ready` 返回对应阶段，强停隔离包，再以 `checkstage` 或 `checkafterCommitted` 运行同一方法。前者在校验后、提交前中断，后者让回收目录暂不可用后重启。每次校验连续执行两次恢复。单独运行 `rollbackLeavesNoRetirementOrUncommittedFiles` 验证 SQLite 回滚。
 
 回归：隔离包运行 `PackageOrderTest`、`ImportIdentityIndexTest`；`LanSyncWindowsTest` 需要 Windows 测试进程提供配对参数，未提供时会跳过。双向对账和大文件分别使用 `SUZU_LAN_RECONCILIATION_TEST=1`（`syncFixture`、`retryFixture`）和 `SUZU_LAN_STREAMING_TEST=1`（`streamFixture`）启动 [Windows 测试服务](RESOURCE_PACKAGE.md)。
 

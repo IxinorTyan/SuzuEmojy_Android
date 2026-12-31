@@ -1,4 +1,4 @@
-package com.suzu.test.resource.lansync
+package com.suzu.test.resource.sync
 
 import android.content.Context
 import androidx.room.withTransaction
@@ -11,11 +11,6 @@ import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.db.entity.ResourceEntity
 import com.suzu.test.resource.PackageIcons
 import com.suzu.test.resource.WireOriginals
-import com.suzu.test.resource.sync.SyncCategory
-import com.suzu.test.resource.sync.SyncIcon
-import com.suzu.test.resource.sync.SyncLibrary
-import com.suzu.test.resource.sync.SyncPlan
-import com.suzu.test.resource.sync.SyncResource
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -24,12 +19,12 @@ import java.io.IOException
 import java.util.UUID
 
 /** The wire coordinator only sees portable metadata. Room IDs and filenames stay here. */
-internal class LanSyncAndroidLibrary(private val context: Context, private val db: SuzuDatabase) {
+internal class AndroidSyncLibrary(private val context: Context, private val db: SuzuDatabase) {
     private val state = db.lanSyncStateDao()
     private val resources = db.resourceDao()
     private val categories = db.categoryDao()
     private val relations = db.resourceCategoryDao()
-    val files = LanSyncFiles(context, db)
+    val files = SyncFiles(context, db)
     private val whitespace = Regex("[\\u0009-\\u000D\\u0085\\p{Z}]+")
 
     internal class Capture(
@@ -84,7 +79,7 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
                 else -> {
                     val source = PackageIcons.sourceFile(context, parsed) { byId[it]?.filename }
                         ?: throw IOException("分组图标无法读取：${category.name}")
-                    val path = "icons/${files.iconDigest(source)}.${source.extension.lowercase()}"
+                    val path = "icons/${PackageIcons.iconDigest(source)}.${source.extension.lowercase()}"
                     iconFiles?.put(path, source)
                     SyncIcon("image", path)
                 }
@@ -107,12 +102,13 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
         return Capture(rows, SyncLibrary(portableCategories, portableResources).validate(), iconFiles, skipped)
     }
 
-    suspend fun apply(device: String, peer: String, before: Capture, plan: SyncPlan, prepared: LanSyncFiles.Prepared) = withContext(NonCancellable) {
+    suspend fun apply(device: String, peer: String, before: Capture, plan: SyncPlan, prepared: SyncFiles.Prepared) = withContext(NonCancellable) {
         // Hash the captured files without blocking the writer. Re-read all backing rows
         // under the write lock before using the plan, including retained wire originals.
         if (portableCategories(before.rows) != before.library.categories ||
             files.skipped(before.rows.resources.values, before.rows.originals) != before.skipped) conflict()
-        val removed = db.withTransaction {
+        files.discardRejected(prepared, plan)
+        val retirements = db.withTransaction {
             val current = readRows(device, peer)
             if (!current.matches(before.rows)) conflict()
             val ids = applyCategories(current, plan, prepared.icons)
@@ -121,10 +117,11 @@ internal class LanSyncAndroidLibrary(private val context: Context, private val d
             ids.forEach { (id, localId) -> localBindings.put(localId.toString(), id) }
             put("bindings:$peer", localBindings.toString())
             put("revision:$peer", plan.revision)
-            deleting
+            prepared.stage?.let { files.recovery.finish(it) }
+            files.recovery.recordRetirements(plan.revision, deleting.map { it.filename })
         }
-        prepared.committedPlan = plan
-        files.retire(removed, plan.revision)
+        prepared.committed = true
+        files.recovery.afterCommit(retirements)
     }
 
     private fun conflict(): Nothing = throw IOException("同步期间手机图库已修改，请重试。")

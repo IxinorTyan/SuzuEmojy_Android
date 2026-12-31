@@ -8,6 +8,7 @@ import com.suzu.test.db.entity.ResourceCategoryEntity
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.PackageIcons
+import com.suzu.test.resource.sync.SyncFileRecovery
 import com.suzu.test.resource.ImportCategoryIcons
 import com.suzu.test.resource.KeywordUtils
 import com.suzu.test.storage.CacheCleanManager
@@ -293,13 +294,14 @@ class ResourcePackageImportService(
                 onProgress(PackageImportStage.IMPORTING, totalCount, totalCount)
 
                 val categoryIcons = linkedMapOf<String, String>()
+                val targets = PackageIcons.Targets(context) { SyncFileRecovery(context.filesDir, database).committedIcons() }
                 for (category in categories) {
                     ensureActive()
                     categoryNameToResourceIds.getOrPut(category.name) { linkedMapOf() }
                     val existing = database.categoryDao().getCategoryByName(category.name)
                     if (PackageIcons.isValid(context, database, existing?.iconPath)) continue
                     try {
-                        PackageIcons.restore(context, zipFile, category.icon, createdIcons)?.let { categoryIcons[category.name] = it }
+                        PackageIcons.restore(targets, zipFile, category.icon, createdIcons)?.let { categoryIcons[category.name] = it }
                     } catch (e: Exception) {
                         if (e is CancellationException) throw e
                         warnings.add("${category.name}: 图标已跳过 (${e.message})")

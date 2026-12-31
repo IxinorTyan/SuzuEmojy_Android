@@ -21,7 +21,7 @@ import com.suzu.test.resource.LibraryRefurbish
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.clean.ResourceCleaner
 import com.suzu.test.resource.hash.ResourceHasher
-import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
+import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.sync.SyncAssets
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.Dispatchers
@@ -234,7 +234,7 @@ class LibraryRefurbishTest {
                 val revision = "2".repeat(32)
                 db.lanSyncStateDao().write(LanSyncStateEntity("revision:$peer", revision))
                 db.lanSyncStateDao().write(LanSyncStateEntity("android.library-refurbish.v1", "done"))
-                val library = LanSyncAndroidLibrary(object : ContextWrapper(context) {
+                val library = AndroidSyncLibrary(object : ContextWrapper(context) {
                     override fun getFilesDir() = root
                 }, db)
                 val device = library.device()

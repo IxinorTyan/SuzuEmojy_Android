@@ -1,0 +1,186 @@
+package com.suzu.test
+
+import android.content.ContextWrapper
+import android.graphics.Bitmap
+import android.graphics.Color
+import androidx.room.Room
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import com.suzu.test.db.SuzuDatabase
+import com.suzu.test.resource.ResourceImportService
+import com.suzu.test.resource.sync.AndroidSyncLibrary
+import com.suzu.test.resource.sync.SyncAssets
+import com.suzu.test.resource.sync.SyncFileRecovery
+import com.suzu.test.resource.sync.SyncPlan
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+import java.io.ByteArrayOutputStream
+import java.io.File
+
+@RunWith(AndroidJUnit4::class)
+class SyncRecoveryTest {
+    private val app = InstrumentationRegistry.getInstrumentation().targetContext
+    private val root = File(app.filesDir, "sync-restart-test")
+    private val context = object : ContextWrapper(app) {
+        override fun getFilesDir() = root
+    }
+    private val resources = File(root, "resources")
+    private val revision = "b".repeat(32)
+    private val peer = "a".repeat(32)
+    private val database = "sync-restart-test.db"
+
+    @Test fun returningToEarlierIconReusesCommittedFile() = runBlocking {
+        root.mkdirs()
+        val remote = object : ContextWrapper(app) {
+            override fun getFilesDir() = File(root, "remote").apply { mkdirs() }
+        }
+        val source = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        try {
+            val library = AndroidSyncLibrary(context, db)
+            val other = AndroidSyncLibrary(remote, source)
+            val device = library.device()
+            val importer = ResourceImportService(remote, source)
+            val a = importer.import(png(Color.RED)).resourceId
+            val b = importer.import(png(Color.BLUE)).resourceId
+            val group = source.categoryDao().append("colors")
+            val paths = listOf(a, b, a).mapIndexed { index, id ->
+                source.categoryDao().setIcon(group, "res:$id")
+                val before = library.capture(device, peer)
+                val target = other.capture(peer, device).library
+                val plan = SyncPlan.create(before.library, emptySet(), index.toString().repeat(32), target,
+                    before.categories.keys.associateWith { it }, emptySet(), SyncAssets(emptySet(), emptySet()))
+                val zip = File(root, "incoming-$index.zip")
+                other.files.export(zip, plan.receive, true)
+                library.files.withPrepared(before.icons, plan, zip, true) {
+                    library.apply(device, peer, before, plan, it)
+                }
+                db.categoryDao().getAllCategories().single().iconPath
+            }
+            assertEquals(paths.first(), paths.last())
+            assertEquals(2, File(root, "category_icons").listFiles()!!.size)
+        } finally {
+            db.close()
+            source.close()
+            root.deleteRecursively()
+        }
+    }
+
+    @Test fun rollbackLeavesNoRetirementOrUncommittedFiles() = runBlocking {
+        root.mkdirs()
+        val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        try {
+            db.openHelper.writableDatabase.execSQL("""
+                CREATE TRIGGER fail_retire BEFORE INSERT ON lan_sync_state
+                WHEN NEW.`key` GLOB 'android.sync.retire:*'
+                BEGIN SELECT RAISE(ABORT, 'stop retirement'); END
+            """.trimIndent())
+            val failure = runCatching { prepare(AndroidSyncLibrary(context, db), db, "rollback") }.exceptionOrNull()
+            assertTrue(failure?.message.orEmpty().contains("stop retirement"))
+            val oldName = File(root, "old-name").readText()
+            assertEquals(oldName, db.resourceDao().getAllResourcesOrderedList().single().filename)
+            assertEquals(setOf(oldName, "sync-unrelated.png"), resources.list()!!.toSet())
+            assertTrue(File(root, "category_icons").listFiles().orEmpty().isEmpty())
+            assertTrue(db.categoryDao().getAllCategories().isEmpty())
+            assertEquals(null, db.lanSyncStateDao().read("revision:$peer"))
+            assertEquals(null, db.lanSyncStateDao().read("bindings:$peer"))
+            assertTrue(db.lanSyncStateDao().readGroup("android.sync.*").isEmpty())
+        } finally {
+            db.close()
+            root.deleteRecursively()
+        }
+    }
+
+    // A host stops the isolated test process at the marker, then runs the check in a fresh process.
+    @Test fun restart() = runBlocking<Unit> {
+        val phase = InstrumentationRegistry.getArguments().getString("recoveryPhase")
+        assumeTrue("Needs a host-driven process restart", phase != null)
+        val check = phase!!.startsWith("check")
+        val committed = phase.endsWith("Committed")
+        if (!check) {
+            app.deleteDatabase(database)
+            root.deleteRecursively()
+            root.mkdirs()
+        }
+        val db = Room.databaseBuilder(app, SuzuDatabase::class.java, database).build()
+        try {
+            val library = AndroidSyncLibrary(context, db)
+            if (!check) {
+                prepare(library, db, phase)
+                File(root, "ready").writeText(phase)
+                awaitCancellation()
+            }
+            val recovery = SyncFileRecovery(root, db)
+            File(root, "lan-sync-trash").takeIf { it.isFile }?.delete()
+            recovery.recover()
+            recovery.recover()
+            assertTrue(db.lanSyncStateDao().readGroup("android.sync.*").isEmpty())
+            val oldName = File(root, "old-name").readText()
+            val rows = db.resourceDao().getAllResourcesOrderedList()
+            assertEquals(1, rows.size)
+            val icons = File(root, "category_icons").listFiles().orEmpty()
+            assertEquals(if (committed) 1 else 0, icons.size)
+            assertEquals(if (committed) revision else null, db.lanSyncStateDao().read("revision:$peer"))
+            assertEquals(setOf(rows.single().filename, "sync-unrelated.png"), resources.list()!!.toSet())
+            assertTrue(library.capture(library.device(), peer).skipped.isEmpty())
+            if (committed) assertTrue(File(root, "lan-sync-trash/$revision/$oldName").isFile)
+            else assertEquals(oldName, rows.single().filename)
+        } finally {
+            db.close()
+            if (check) {
+                app.deleteDatabase(database)
+                root.deleteRecursively()
+            }
+        }
+    }
+
+    private suspend fun prepare(library: AndroidSyncLibrary, db: SuzuDatabase, phase: String) {
+        val old = ResourceImportService(context, db).import(png(Color.RED))
+        File(root, "old-name").writeText(old.filename)
+        File(resources, "sync-unrelated.png").writeText("unowned")
+        val remote = object : ContextWrapper(app) {
+            override fun getFilesDir() = File(root, "remote").apply { mkdirs() }
+        }
+        val source = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
+        try {
+            val added = ResourceImportService(remote, source).import(png(Color.GREEN))
+            source.categoryDao().append("green", "res:${added.resourceId}")
+            val other = AndroidSyncLibrary(remote, source)
+            val device = library.device()
+            val before = library.capture(device, peer)
+            val plan = SyncPlan.create(before.library, emptySet(), revision, other.capture(peer, device).library,
+                emptyMap(), emptySet(), SyncAssets(emptySet(), emptySet()))
+            val zip = File(root, "incoming.zip")
+            other.files.export(zip, plan.receive, true)
+            library.files.withPrepared(before.icons, plan, zip, true) { staged ->
+                assertEquals(1, staged.resources.size)
+                SyncFileRecovery(root, db).recover()
+                assertTrue(File(resources, staged.resources.values.single().filename).isFile)
+                if (phase == "stage") {
+                    File(root, "ready").writeText("stage")
+                    awaitCancellation()
+                }
+                // Simulate unavailable storage after Room commits, before retirement.
+                if (phase == "afterCommitted") File(root, "lan-sync-trash").writeText("blocked")
+                library.apply(device, peer, before, plan, staged)
+            }
+        } finally {
+            source.close()
+        }
+    }
+
+    private fun png(color: Int): ByteArray {
+        val bitmap = Bitmap.createBitmap(3, 3, Bitmap.Config.ARGB_8888)
+        bitmap.eraseColor(color)
+        return ByteArrayOutputStream().use {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, it)
+            bitmap.recycle()
+            it.toByteArray()
+        }
+    }
+}

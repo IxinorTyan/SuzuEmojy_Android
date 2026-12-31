@@ -1,5 +1,6 @@
 package com.suzu.test.resource.lansync
 
+import com.suzu.test.resource.importpkg.ReceivedPackageValidation.MAX_PACKAGE
 import java.io.Closeable
 import java.io.DataInputStream
 import java.io.DataOutputStream
@@ -69,7 +70,6 @@ internal data class LanOffer(val transfer: LanTransfer, val fromComputer: Boolea
 
 internal class LanSyncClient : Closeable {
     companion object {
-        const val MAX_PACKAGE = 2L * 1024 * 1024 * 1024
         private const val MAX_MESSAGE = 24 * 1024 * 1024
         private const val DISCOVERY_PORT = 41731
         private const val DISCOVERY = "SUZU-LAN-2"

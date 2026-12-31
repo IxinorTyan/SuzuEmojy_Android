@@ -12,6 +12,7 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.log.TestLog
 import com.suzu.test.resource.LibraryRefurbish
 import com.suzu.test.resource.ImportIdentityIndex
+import com.suzu.test.resource.sync.SyncFileRecovery
 import java.io.File
 import com.suzu.test.storage.CacheCleanManager
 import kotlinx.coroutines.CoroutineScope
@@ -53,9 +54,11 @@ class TestApplication : Application() {
         }
         maintenanceScope.launch {
             try {
-                LibraryRefurbish(filesDir).run(SuzuDatabase.getInstance(this@TestApplication))
+                val db = SuzuDatabase.getInstance(this@TestApplication)
+                SyncFileRecovery(filesDir, db).recover()
+                LibraryRefurbish(filesDir).run(db)
                 ImportIdentityIndex(this@TestApplication, File(filesDir, "resources")).use { index ->
-                    val dao = SuzuDatabase.getInstance(this@TestApplication).resourceDao()
+                    val dao = db.resourceDao()
                     CacheCleanManager.maintainLibrary(this@TestApplication, index, dao)
                     index.discoverSends(cacheDir, dao, pruneMissing = true)
                 }

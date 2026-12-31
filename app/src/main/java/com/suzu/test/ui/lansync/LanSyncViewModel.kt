@@ -11,7 +11,7 @@ import com.suzu.test.resource.importpkg.PackageImportStage
 import com.suzu.test.resource.importpkg.ResourcePackageImportService
 import com.suzu.test.resource.lansync.LanPairing
 import com.suzu.test.resource.lansync.LanReconciliation
-import com.suzu.test.resource.lansync.LanSyncAndroidLibrary
+import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.lansync.LanSyncClient
 import com.suzu.test.resource.lansync.LanTransfer
 import kotlinx.coroutines.CancellationException
@@ -156,7 +156,7 @@ class LanSyncViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun transfer(connection: LanSyncClient, direction: LanTransfer): String = withContext(Dispatchers.IO) {
         if (direction == LanTransfer.SYNC) {
             val db = DatabaseProvider.getDatabase(app)
-            return@withContext LanReconciliation(LanSyncAndroidLibrary(app, db), app.cacheDir).run(connection, ::report)
+            return@withContext LanReconciliation(AndroidSyncLibrary(app, db), app.cacheDir).run(connection, ::report)
         }
         val file = File.createTempFile("suzu-lan-", ".zip", app.cacheDir)
         try { if (direction == LanTransfer.DOWNLOAD) download(connection, file) else upload(connection, file) }

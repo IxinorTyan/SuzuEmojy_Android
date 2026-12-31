@@ -1,5 +1,6 @@
 package com.suzu.test.resource.lansync
 
+import com.suzu.test.resource.sync.AndroidSyncLibrary
 import com.suzu.test.resource.sync.SyncAssets
 import com.suzu.test.resource.sync.SyncKey
 import com.suzu.test.resource.sync.SyncLibrary
@@ -15,7 +16,7 @@ import org.json.JSONArray
 import java.io.File
 import java.io.IOException
 
-internal class LanReconciliation(private val library: LanSyncAndroidLibrary, private val cacheDir: File) {
+internal class LanReconciliation(private val library: AndroidSyncLibrary, private val cacheDir: File) {
     suspend fun run(client: LanSyncClient, report: (String, Int?) -> Unit): String = coroutineScope {
         val streaming = client.streamingSync
         report("正在读取两端图库…", null)
