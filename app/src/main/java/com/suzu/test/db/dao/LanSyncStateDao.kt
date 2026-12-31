@@ -19,4 +19,7 @@ interface LanSyncStateDao {
 
     @Query("DELETE FROM lan_sync_state WHERE `key` = :key")
     suspend fun remove(key: String)
+
+    @Query("DELETE FROM lan_sync_state WHERE `key` GLOB :history AND `key` NOT GLOB :keep")
+    suspend fun removeHistoryExcept(history: String, keep: String)
 }

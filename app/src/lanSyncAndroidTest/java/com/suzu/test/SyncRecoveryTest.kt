@@ -74,7 +74,11 @@ class SyncRecoveryTest {
             assertEquals(revision, after.revision)
             assertEquals(revision, afterOther.revision)
             assertEquals(groupB, afterOther.categories.values.single().id)
-            val repeated = SyncMerge.reconcile(common, after.library, afterOther.library, "c".repeat(32))
+            val saved = left.common(after, afterOther.revision)
+            assertEquals(common, saved.library)
+            assertEquals(common, right.common(afterOther, after.revision).library)
+            val repeated = SyncMerge.reconcile(saved.library, after.library, afterOther.library, "c".repeat(32),
+                previouslyHeld = saved.held)
             assertTrue(repeated.conflicts.isEmpty())
             assertTrue(!repeated.preferred.send.any && !repeated.other.send.any)
         } finally {
@@ -139,6 +143,7 @@ class SyncRecoveryTest {
             assertTrue(db.categoryDao().getAllCategories().isEmpty())
             assertEquals(null, db.lanSyncStateDao().read("revision:$peer"))
             assertEquals(null, db.lanSyncStateDao().read("bindings:$peer"))
+            assertTrue(db.lanSyncStateDao().readGroup("android.history.*").isEmpty())
             assertTrue(db.lanSyncStateDao().readGroup("android.sync.*").isEmpty())
         } finally {
             db.close()
@@ -177,7 +182,9 @@ class SyncRecoveryTest {
             assertEquals(if (committed) 1 else 0, icons.size)
             assertEquals(if (committed) revision else null, db.lanSyncStateDao().read("revision:$peer"))
             assertEquals(setOf(rows.single().filename, "sync-unrelated.png"), resources.list()!!.toSet())
-            assertTrue(library.capture(library.device(), peer).skipped.isEmpty())
+            val opened = library.capture(library.device(), peer)
+            assertTrue(opened.skipped.isEmpty())
+            assertEquals(if (committed) opened.library else null, library.common(opened).library)
             if (committed) assertTrue(File(root, "lan-sync-trash/$revision/$oldName").isFile)
             else assertEquals(oldName, rows.single().filename)
         } finally {

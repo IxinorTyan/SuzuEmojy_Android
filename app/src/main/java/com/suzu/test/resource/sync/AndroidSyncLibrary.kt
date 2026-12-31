@@ -114,19 +114,25 @@ internal class AndroidSyncLibrary(private val context: Context, private val db: 
             checks.associateBy { it.asset.syncKey })
     }
 
-    suspend fun apply(before: Capture, plan: SyncPlan, prepared: SyncFiles.Prepared) = withContext(NonCancellable) {
+    suspend fun common(before: Capture, revision: String? = before.revision): SyncHistory.Checkpoint =
+        before.rows.baseline.history.match(state, revision)
+
+    suspend fun apply(
+        before: Capture, plan: SyncPlan, prepared: SyncFiles.Prepared, common: SyncHistory.Checkpoint? = null
+    ) = withContext(NonCancellable) {
+        val baseline = before.rows.baseline
+        val update = baseline.history.prepare(state, plan, common)
         // Recheck the captured files without blocking the writer. Re-read all backing rows
         // under the write lock before using the plan, including retained wire originals.
         if (portableCategories(before.rows) != before.library.categories ||
             before.checks.values.toList().mapSyncFiles { it.stillMatches() }.any { !it }) conflict()
         files.discardRejected(prepared, plan)
         val retirements = db.withTransaction {
-            val baseline = before.rows.baseline
             val current = readRows(baseline.device, baseline.peer)
             if (!current.matches(before.rows)) conflict()
             val ids = applyCategories(current, plan, prepared.icons)
             val deleting = applyResources(current, plan, prepared.resources, ids)
-            baseline.commit(state, plan.revision, ids)
+            baseline.commit(state, plan.revision, ids, update)
             prepared.stage?.let { files.recovery.finish(it) }
             files.recovery.recordRetirements(plan.revision, deleting.map { it.filename })
         }

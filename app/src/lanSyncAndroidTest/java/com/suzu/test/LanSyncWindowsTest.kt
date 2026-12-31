@@ -20,6 +20,7 @@ import com.suzu.test.resource.hash.ResourceHasher
 import com.suzu.test.resource.lansync.LanPairing
 import com.suzu.test.resource.lansync.LanReconciliation
 import com.suzu.test.resource.sync.AndroidSyncLibrary
+import com.suzu.test.resource.sync.SyncBaseline
 import com.suzu.test.resource.lansync.LanSyncClient
 import com.suzu.test.resource.lansync.LanTransfer
 import kotlinx.coroutines.runBlocking
@@ -76,6 +77,9 @@ class LanSyncWindowsTest {
                 db.resourceDao().insert(com.suzu.test.db.entity.ResourceEntity(filename = large.name, format = "GIF",
                     isAnimated = true, syncKey = addedKey, pixelMd5 = null, fileMd5 = md5, width = 1, height = 1, byteSize = large.length()))
                 assertEquals("两端同步完成，跳过 14 个无法校验的表情。", round())
+                val partial = savedHistory(db)
+                assertTrue(small.syncKey in partial.held)
+                assertTrue(partial.library!!.resources.any { it.key == small.syncKey })
                 assertEquals(original.id, db.resourceDao().getBySyncKey(original.syncKey)?.id)
                 assertEquals(small.resourceId, db.resourceDao().getBySyncKey(small.syncKey)?.id)
                 assertTrue(smallFile.readBytes().contentEquals(byteArrayOf(5, 6, 7)))
@@ -84,6 +88,7 @@ class LanSyncWindowsTest {
                 assertTrue(largeRows.any { it.syncKey == addedKey })
                 smallFile.writeBytes(gif)
                 assertEquals("两端同步完成。", round())
+                assertTrue(savedHistory(db).held.isEmpty())
                 assertEquals(4, db.resourceDao().getAllResourcesOrderedList().size)
                 client.writeStatus('Q'.code)
             }
@@ -162,10 +167,12 @@ class LanSyncWindowsTest {
                 assertEquals(null, db.resourceDao().getById(gone.id))
                 assertEquals(null, db.resourceDao().getBySyncKey(initial.syncKey))
                 assertTrue(second.any { it.syncKey == added.syncKey })
+                val confirmed = savedHistory(db)
                 try {
                     round(client)
                     error("The connection should drop after the computer commits.")
                 } catch (_: IOException) { }
+                assertEquals(confirmed.revision, savedHistory(db).revision)
                 assertEquals("", db.resourceDao().getBySyncKey(stableKey)?.keywords)
             }
             LanSyncClient().use { client ->
@@ -173,8 +180,11 @@ class LanSyncWindowsTest {
                 client.confirm()
                 round(client)
                 assertEquals("retry", db.resourceDao().getBySyncKey(stableKey)?.keywords)
+                val restored = savedHistory(db)
+                assertEquals(listOf("retry"), restored.library!!.resources.single { it.key == stableKey }.keywords)
                 val synced = db.resourceDao().getAllResourcesOrderedList()
                 round(client)
+                assertEquals(restored.library, savedHistory(db).library)
                 assertEquals(synced, db.resourceDao().getAllResourcesOrderedList())
                 client.writeStatus('Q'.code)
             }
@@ -182,6 +192,13 @@ class LanSyncWindowsTest {
             db.close()
             root.deleteRecursively()
         }
+    }
+
+    private suspend fun savedHistory(db: SuzuDatabase): com.suzu.test.resource.sync.SyncHistory.Checkpoint {
+        val state = db.lanSyncStateDao()
+        val peer = state.readGroup("revision:*").single().key.substringAfter(':')
+        val baseline = SyncBaseline.read(state, checkNotNull(state.read("device")), peer)
+        return baseline.history.match(state, baseline.revision)
     }
 
     @Test fun exchangeActualPackagesWithWindows() = runBlocking {
