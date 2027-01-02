@@ -76,7 +76,7 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
         }
         val manifest = tree.remove(MANIFEST) ?: throw IOException("云图库缺少清单。")
         fetch(repo, listOf(manifest))
-        return repo.open(manifest, Constants.OBJ_BLOB).getBytes(24 * 1024 * 1024)
+        return repo.open(manifest, Constants.OBJ_BLOB).getBytes(CLOUD_MANIFEST_LIMIT)
     }
 
     override fun checkTree(paths: Set<String>) {

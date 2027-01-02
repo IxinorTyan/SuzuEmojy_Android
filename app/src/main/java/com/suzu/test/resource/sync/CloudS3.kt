@@ -139,7 +139,7 @@ internal class CloudS3(
             while (true) {
                 val count = input.read(buffer)
                 if (count < 0) break
-                if (body.size() + count > 24 * 1024 * 1024) throw IOException("云图库清单过大。")
+                if (body.size() + count > CLOUD_MANIFEST_LIMIT) throw IOException("云图库清单过大。")
                 body.write(buffer, 0, count)
             }
             body.toByteArray().also { bytes ->

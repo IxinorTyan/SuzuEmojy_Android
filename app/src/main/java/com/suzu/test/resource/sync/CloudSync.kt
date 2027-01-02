@@ -20,6 +20,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
+internal const val CLOUD_MANIFEST_LIMIT = 24 * 1024 * 1024
 internal enum class CloudAction { SYNC, CLEAR, RECONNECT, AUTOMATIC }
 internal class CloudResetException(val generation: String) : IOException("云图库已被清空，需要重新确认同步。")
 
@@ -266,6 +267,7 @@ internal class CloudSync(private val context: Context, private val db: SuzuDatab
             val approved = plan.afterValidation(prepared.rejected, prepared.rejected)
             skipped += prepared.rejected.size
             if (changed) {
+                val manifest = next.encode(old?.revision)
                 val entry = JSONObject().put("base", before.revision.orEmpty()).put("revision", next.revision)
                     .put("held", JSONArray(approved.held))
                     .put("before", before.library.json()).put("target", approved.nextBaseline(baseline).json())
@@ -282,7 +284,7 @@ internal class CloudSync(private val context: Context, private val db: SuzuDatab
                     journal.failWrite(out)
                     throw error
                 }
-                store.publish(next.revision, next.encode(old?.revision), next.paths(), uploads)
+                store.publish(next.revision, manifest, next.paths(), uploads)
             }
             progress("正在更新本机图库…", 0, 0)
             val checkpoint = if (recovered == null) common else
@@ -317,10 +319,16 @@ private class CloudManifest(
         for (group in library.categories) group.icon?.takeIf { it.type == "image" }?.let { add(iconPath(it.value)) }
     }
 
-    fun encode(parent: String?): ByteArray = JSONObject().put("version", if (generation == null) 1 else 2)
-        .put("generation", generation).put("revision", revision)
-        .put("parent", parent ?: JSONObject.NULL).put("library", library.json())
-        .put("files", JSONObject(files)).put("receipts", receipts).toString().toByteArray()
+    fun encode(parent: String?): ByteArray {
+        // Held cloud rows are restored after validating the merge target.
+        if (library.resources.size > 35_000) throw IOException("云图库清单过大。")
+        val bytes = JSONObject().put("version", if (generation == null) 1 else 2)
+            .put("generation", generation).put("revision", revision)
+            .put("parent", parent ?: JSONObject.NULL).put("library", library.json())
+            .put("files", JSONObject(files)).put("receipts", receipts).toString().toByteArray()
+        if (bytes.size > CLOUD_MANIFEST_LIMIT) throw IOException("云图库清单过大。")
+        return bytes
+    }
 
     companion object {
         private val asset = Regex("[a-f0-9]{64}\\.(png|gif)")

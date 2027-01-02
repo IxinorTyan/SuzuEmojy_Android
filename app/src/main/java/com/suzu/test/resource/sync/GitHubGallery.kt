@@ -23,7 +23,7 @@ internal class GitHubGallery(private val repo: Long, private val token: String) 
                 currentCoroutineContext().ensureActive()
                 val count = stream.read(buffer)
                 if (count < 0) break
-                if (out.size() + count > 24 * 1024 * 1024) throw IOException("云图库清单过大。")
+                if (out.size() + count > CLOUD_MANIFEST_LIMIT) throw IOException("云图库清单过大。")
                 out.write(buffer, 0, count)
             }
             bytes = out.toByteArray()
