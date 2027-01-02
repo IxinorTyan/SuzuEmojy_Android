@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.io.FileOutputStream
+import java.io.IOException
 import java.util.UUID
 import java.util.zip.ZipFile
 
@@ -44,7 +45,8 @@ internal class SyncFiles(private val context: Context, private val db: SuzuDatab
 
     /** Prepare and validate all files before either device mutates its library. */
     suspend fun <T> withPrepared(
-        localIcons: Map<String, File>, plan: SyncPlan, incoming: File?, streaming: Boolean, block: suspend (Prepared) -> T
+        localIcons: Map<String, File>, plan: SyncPlan, incoming: File?, streaming: Boolean,
+        cloud: CloudIncoming? = null, block: suspend (Prepared) -> T
     ): T {
         val assets = plan.receive
         val additions = linkedMapOf<String, ResourceEntity>()
@@ -60,7 +62,12 @@ internal class SyncFiles(private val context: Context, private val db: SuzuDatab
         try {
             if (stage != null) recovery.begin(stage)
             val staged = mutableMapOf<String, JSONObject>()
-            if (incoming != null) ZipFile(incoming).use { zip ->
+            if (cloud != null) {
+                cloud.stage(assets, resourceDir, prefix, targets, iconPaths) { file, spec ->
+                    val row = inspectAsset(file, spec, file.extension == "gif", System.currentTimeMillis())
+                    additions[spec.key] = row ?: throw IOException("云图库图片校验失败。")
+                }
+            } else if (incoming != null) ZipFile(incoming).use { zip ->
                 ReceivedPackageValidation.checkEntries(zip, streaming, context.filesDir.usableSpace)
                 val manifest = JSONObject(metadata(zip, "manifest.json"))
                 require(manifest.getInt("format_version") == 1) { "收到不支持的资源包。" }

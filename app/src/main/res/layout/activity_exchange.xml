@@ -15,5 +15,8 @@
         <com.suzu.test.ui.components.SuzuActionCard android:id="@+id/lanSync"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp"
             app:actionTitle="局域网同步" app:actionDetail="同步手机与电脑的图库" app:actionIcon="@drawable/ic_lan_sync" />
+        <com.suzu.test.ui.components.SuzuActionCard android:id="@+id/cloudSync"
+            android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp"
+            app:actionTitle="云端同步" app:actionDetail="GitHub 私有仓库或 S3 兼容存储" app:actionIcon="@drawable/ic_cloud_sync" />
     </LinearLayout>
 </ScrollView>

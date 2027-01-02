@@ -117,6 +117,7 @@ androidComponents {
 }
 
 dependencies {
+    implementation("org.eclipse.jgit:org.eclipse.jgit:7.8.1.202611041320-r")
     implementation("androidx.core:core-ktx:1.12.0")
     implementation("androidx.appcompat:appcompat:1.6.1")
     implementation("androidx.activity:activity-ktx:1.8.2")

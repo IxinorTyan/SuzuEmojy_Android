@@ -1,0 +1,124 @@
+package com.suzu.test.ui.cloud
+
+import android.content.ActivityNotFoundException
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.DialogInterface
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.widget.Toast
+import androidx.activity.viewModels
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.isVisible
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import com.suzu.test.R
+import com.suzu.test.databinding.ActivityCloudSyncBinding
+import com.suzu.test.databinding.DialogObjectStorageBinding
+import kotlinx.coroutines.launch
+import java.net.URI
+
+class CloudSyncActivity : AppCompatActivity() {
+    private val model: CloudSyncViewModel by viewModels()
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val binding = ActivityCloudSyncBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+        binding.header.onBack { finish() }
+        binding.create.setOnClickListener { open(GitHubLogin.CREATE) }
+        binding.objectStorage.setOnClickListener { configureStorage() }
+        binding.disconnect.setOnClickListener { model.disconnect() }
+        binding.action.setOnClickListener {
+            val state = model.state.value
+            when (state.step) {
+                CloudStep.LOGIN -> model.login()
+                CloudStep.CODE -> openCode(state)
+                CloudStep.ACCESS -> model.checkOnReturn = open(state.url)
+                CloudStep.CHECK -> model.checkAccess()
+                CloudStep.SYNC -> model.sync()
+                else -> Unit
+            }
+        }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                model.state.collect { state ->
+                    binding.account.text = state.account.ifEmpty { "GitHub" }
+                    binding.account.setCompoundDrawablesRelativeWithIntrinsicBounds(
+                        if (state.s3) R.drawable.ic_cloud_sync else R.drawable.ic_about_github, 0, 0, 0)
+                    binding.status.text = state.message
+                    binding.code.text = state.code
+                    binding.code.isVisible = state.code.isNotEmpty()
+                    binding.progress.isVisible = state.step == CloudStep.BUSY || state.step == CloudStep.CODE
+                    binding.action.text = state.step.action
+                    binding.action.isVisible = state.step.action != null
+                    binding.create.isVisible = state.canCreate
+                    binding.objectStorage.isVisible = state.step == CloudStep.LOGIN && state.account.isEmpty()
+                    binding.disconnect.isVisible = state.step != CloudStep.BUSY && state.step != CloudStep.CODE &&
+                        (state.step != CloudStep.LOGIN || state.account.isNotEmpty())
+                    if (state.step == CloudStep.CODE && model.openedCode != state.code) openCode(state)
+                }
+            }
+        }
+    }
+
+    private fun configureStorage() {
+        val form = DialogObjectStorageBinding.inflate(layoutInflater)
+        val dialog = MaterialAlertDialogBuilder(this).setTitle("S3 兼容存储").setView(form.root)
+            .setNegativeButton("取消", null).setPositiveButton("保存", null).show()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val raw = form.endpoint.text.toString().trim()
+            val address = if (raw.matches(Regex("[0-9a-fA-F]{32}")))
+                "https://${raw.lowercase()}.r2.cloudflarestorage.com" else raw
+            val uri = runCatching { URI(address) }.getOrNull()
+            if (uri?.scheme != "https" || uri.host == null || uri.userInfo != null ||
+                uri.rawPath !in listOf("", "/") || uri.query != null || uri.fragment != null) {
+                form.endpoint.error = "请输入 HTTPS 端点，不包含桶名或路径。"
+                form.endpoint.requestFocus()
+                return@setOnClickListener
+            }
+            val bucket = form.bucket.text.toString().trim()
+            if (!bucket.matches(Regex("[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]"))) {
+                form.bucket.error = "请输入存储桶名称。"
+                form.bucket.requestFocus()
+                return@setOnClickListener
+            }
+            for (field in listOf(form.accessKey, form.secretKey)) {
+                if (field.text.isNullOrBlank()) {
+                    field.error = "请填写密钥。"
+                    field.requestFocus()
+                    return@setOnClickListener
+                }
+            }
+            model.saveStorage("https://" + uri.rawAuthority.lowercase(),
+                form.region.text.toString().trim().ifEmpty { "auto" }, bucket,
+                form.accessKey.text.toString().trim(), form.secretKey.text.toString().trim())
+            dialog.dismiss()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (model.checkOnReturn) {
+            model.checkOnReturn = false
+            model.checkAccess()
+        }
+    }
+
+    private fun openCode(state: CloudState) {
+        model.openedCode = state.code
+        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("GitHub", state.code))
+        open(state.url)
+    }
+
+    private fun open(url: String): Boolean = try {
+        startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
+        true
+    } catch (_: ActivityNotFoundException) {
+        Toast.makeText(this, "找不到可用的浏览器。", Toast.LENGTH_SHORT).show()
+        false
+    }
+}
