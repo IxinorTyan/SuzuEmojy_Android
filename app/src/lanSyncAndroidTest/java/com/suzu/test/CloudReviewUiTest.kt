@@ -31,7 +31,7 @@ class CloudReviewUiTest {
         val app = runner.targetContext.applicationContext as Application
         check(app.packageName.endsWith(".lansynctest"))
         val vault = CloudCredentials(app)
-        check(vault.load() == null && CloudSyncJobService.hours(app) == 0)
+        check(vault.load() == null && CloudSyncJobService.intervalMinutes(app) == 0)
         val instance = CloudSession::class.java.getDeclaredField("instance").apply { isAccessible = true }
         val original = instance.get(null)
         val dir = File(app.filesDir, "resources").apply { mkdirs() }

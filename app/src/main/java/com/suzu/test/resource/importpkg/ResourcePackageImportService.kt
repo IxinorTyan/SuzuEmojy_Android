@@ -159,7 +159,7 @@ class ResourcePackageImportService(
                 val categories = parseCategories(catalog.optJSONArray("categories"))
                 val categoryRefToName = categories.associate { it.ref to it.name }
                 val includeKeywords = manifest.optString("export_scope") != "categories" && manifest.optBoolean("includes_keywords", true)
-                val preserveOrder = receivedFile == null && manifest.optBoolean("preserves_order")
+                val preserveOrder = manifest.optBoolean("preserves_order")
                 val resources = parseResources(catalog.optJSONArray("resources"), includeKeywords, preserveOrder)
 
                 if (resources.isEmpty() && categories.isEmpty()) {
@@ -168,7 +168,7 @@ class ResourcePackageImportService(
 
                 val records = mutableListOf<ImportItemRecord>()
                 val categoryNameToResourceIds = linkedMapOf<String, MutableMap<Long, Int>>()
-                if (receivedFile == null) categories.forEach { categoryNameToResourceIds.getOrPut(it.name) { linkedMapOf() } }
+                categories.forEach { categoryNameToResourceIds.getOrPut(it.name) { linkedMapOf() } }
                 val importedIds = mutableListOf<Long>()
 
                 var successCount = 0
@@ -297,7 +297,6 @@ class ResourcePackageImportService(
                 val targets = PackageIcons.Targets(context) { SyncFileRecovery(context.filesDir, database).committedIcons() }
                 for (category in categories) {
                     ensureActive()
-                    categoryNameToResourceIds.getOrPut(category.name) { linkedMapOf() }
                     val existing = database.categoryDao().getCategoryByName(category.name)
                     if (PackageIcons.isValid(context, database, existing?.iconPath)) continue
                     try {

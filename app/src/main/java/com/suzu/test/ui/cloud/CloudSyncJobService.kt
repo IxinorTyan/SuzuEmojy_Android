@@ -34,18 +34,18 @@ class CloudSyncJobService : JobService() {
         private const val ID = 0x5355
 
         // The persisted system job is the single source of truth for the selected interval.
-        fun hours(app: Application): Int {
+        fun intervalMinutes(app: Application): Int {
             val job = app.getSystemService(JobScheduler::class.java)?.getPendingJob(ID) ?: return 0
-            return TimeUnit.MILLISECONDS.toHours(job.intervalMillis).toInt()
+            return TimeUnit.MILLISECONDS.toMinutes(job.intervalMillis).toInt()
         }
 
-        fun schedule(app: Application, hours: Int) {
+        fun schedule(app: Application, intervalMinutes: Int) {
             val scheduler = checkNotNull(app.getSystemService(JobScheduler::class.java))
-            if (hours == 0) return scheduler.cancel(ID)
-            require(hours == 2 || hours == 24)
+            if (intervalMinutes == 0) return scheduler.cancel(ID)
+            require(intervalMinutes >= 15)
             val job = JobInfo.Builder(ID, ComponentName(app, CloudSyncJobService::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
-                .setPeriodic(TimeUnit.HOURS.toMillis(hours.toLong()), TimeUnit.MINUTES.toMillis(15))
+                .setPeriodic(TimeUnit.MINUTES.toMillis(intervalMinutes.toLong()), JobInfo.getMinFlexMillis())
                 .setPersisted(true)
                 .build()
             if (scheduler.schedule(job) != JobScheduler.RESULT_SUCCESS) throw IOException("无法设置定时同步。")

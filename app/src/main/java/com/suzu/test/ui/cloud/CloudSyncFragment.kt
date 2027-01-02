@@ -24,6 +24,7 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivityCloudSyncBinding
 import com.suzu.test.databinding.DialogObjectStorageBinding
+import com.suzu.test.databinding.DialogSyncIntervalBinding
 import com.suzu.test.databinding.ItemHomeRecentThumbBinding
 import com.suzu.test.resource.sync.CloudAction
 import com.suzu.test.resource.sync.CloudPending
@@ -41,8 +42,14 @@ import java.net.URI
 
 class CloudSyncFragment : Fragment(R.layout.activity_cloud_sync) {
     companion object {
-        private val hours = intArrayOf(0, 2, 24)
-        private val frequencies = arrayOf("仅手动", "每 2 小时", "每天一次")
+        private val intervals = intArrayOf(0, 120, 1440)
+        private val frequencies = arrayOf("仅手动", "每 2 小时", "每天一次", "自定义")
+
+        private fun frequency(minutes: Int): String = frequencies.getOrNull(intervals.indexOf(minutes)) ?: when {
+            minutes < 60 -> "每 ${minutes} 分钟"
+            minutes % 60 == 0 -> "每 ${minutes / 60} 小时"
+            else -> "每 ${minutes / 60} 小时 ${minutes % 60} 分钟"
+        }
     }
 
     private val model by lazy { ViewModelProvider(this)[CloudSyncViewModel::class.java] }
@@ -57,11 +64,13 @@ class CloudSyncFragment : Fragment(R.layout.activity_cloud_sync) {
         binding.manage.setOnClickListener { manage() }
         binding.browse.setOnClickListener { pushExchangePage(CloudGalleryFragment()) }
         binding.schedule.setOnClickListener {
+            val current = model.state.value.intervalMinutes
+            val selected = intervals.indexOf(current).takeIf { it >= 0 } ?: frequencies.lastIndex
             MaterialAlertDialogBuilder(requireContext())
                 .setTitle("同步频率")
-                .setSingleChoiceItems(frequencies, hours.indexOf(model.state.value.hours)) { dialog, which ->
+                .setSingleChoiceItems(frequencies, selected) { dialog, which ->
                     dialog.dismiss()
-                    model.setHours(hours[which])
+                    if (which == frequencies.lastIndex) customInterval(current) else model.setInterval(intervals[which])
                 }
                 .setNegativeButton("取消", null)
                 .show()
@@ -96,7 +105,7 @@ class CloudSyncFragment : Fragment(R.layout.activity_cloud_sync) {
                         binding.lastSync.text = "上次同步：" + DateUtils.formatDateTime(requireContext(), state.lastSync, flags)
                     }
                     binding.schedule.isVisible = state.step == CloudStep.SYNC && state.lastSync > 0
-                    if (binding.schedule.isVisible) binding.frequency.text = frequencies[hours.indexOf(state.hours)]
+                    if (binding.schedule.isVisible) binding.frequency.text = frequency(state.intervalMinutes)
                     binding.action.text = state.step.action
                     binding.action.isVisible = state.step.action != null
                     binding.browse.isVisible = state.step == CloudStep.SYNC
@@ -229,6 +238,26 @@ class CloudSyncFragment : Fragment(R.layout.activity_cloud_sync) {
             })
         }
         SuzuActionMenu.show(requireContext(), "管理", actions)
+    }
+
+    private fun customInterval(current: Int) {
+        val form = DialogSyncIntervalBinding.inflate(layoutInflater)
+        form.hours.setText((current / 60).toString())
+        form.minutes.setText((current % 60).toString())
+        val dialog = MaterialAlertDialogBuilder(requireContext()).setTitle("自定义同步间隔").setView(form.root)
+            .setNegativeButton("取消", null).setPositiveButton("保存", null).show()
+        dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
+            val hours = form.hours.text.toString().toIntOrNull() ?: 0
+            val minutes = form.minutes.text.toString().toIntOrNull() ?: 0
+            val total = hours * 60 + minutes
+            if (minutes > 59 || total < 15) {
+                form.minutes.error = if (minutes > 59) "分钟应为 0–59" else "最短间隔为 15 分钟"
+                form.minutes.requestFocus()
+                return@setOnClickListener
+            }
+            model.setInterval(total)
+            dialog.dismiss()
+        }
     }
 
     private fun configureStorage() {

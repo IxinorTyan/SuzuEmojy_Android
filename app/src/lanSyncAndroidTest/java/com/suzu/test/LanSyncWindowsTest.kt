@@ -148,7 +148,8 @@ class LanSyncWindowsTest {
                 stableKey = stable.syncKey
                 val beforeOrder = first.filter { it.id == tagged.id || it.id == stable.id }.map { it.id }
                 db.resourceDao().updateKeywords(tagged.id, "keep phone")
-                db.categoryDao().updateCategory(miku.copy(iconPath = "text:📱"))
+                db.categoryDao().updateCategory(miku.copy(iconPath = "text:📱", sortOrder = -1))
+                db.categoryDao().updateSortOrder(phoneGroup, -2)
                 db.resourceCategoryDao().removeResourceFromCategory(tagged.id, folder.id)
                 db.resourceDao().deleteById(initial.resourceId)
                 // Keep the icon's separate v1 attachment even after removing its source resource.
@@ -163,6 +164,7 @@ class LanSyncWindowsTest {
                 assertEquals("desktop keep phone", db.resourceDao().getById(tagged.id)?.keywords)
                 assertEquals(emptyList<Long>(), db.resourceCategoryDao().getCategoryIdsByResourceId(tagged.id))
                 assertEquals(folder.id, db.categoryDao().getCategoryByName("电脑改名")?.id)
+                assertEquals(listOf(phoneGroup, miku.id, folder.id), db.categoryDao().getAllCategories().map { it.id })
                 assertEquals("text:🎵", db.categoryDao().getCategoryById(miku.id)?.iconPath)
                 assertEquals(null, db.resourceDao().getById(gone.id))
                 assertEquals(null, db.resourceDao().getBySyncKey(initial.syncKey))
@@ -186,6 +188,7 @@ class LanSyncWindowsTest {
                 round(client)
                 assertEquals(restored.library, savedHistory(db).library)
                 assertEquals(synced, db.resourceDao().getAllResourcesOrderedList())
+                assertEquals(listOf("手机初始", "Miku", "电脑改名"), db.categoryDao().getAllCategories().map { it.name })
                 client.writeStatus('Q'.code)
             }
         } finally {
@@ -228,11 +231,19 @@ class LanSyncWindowsTest {
                 repeat(2) { attempt ->
                     accept(client, LanTransfer.DOWNLOAD, fromComputer = attempt == 0)
                     client.download(file) { }
-                    val summary = import.importReceivedZip(file) { _, _, _ -> }.summary
-                    assertEquals(1 - attempt, summary.successCount)
-                    assertEquals(attempt, summary.duplicateCount)
+                    val result = if (args.getString("lanMode") == "zip") import.importFromZip(Uri.fromFile(file)) { _, _, _ -> }
+                        else import.importReceivedZip(file) { _, _, _ -> }
+                    val summary = result.summary
+                    assertEquals(2 * (1 - attempt), summary.successCount)
+                    assertEquals(2 * attempt, summary.duplicateCount)
                     assertEquals(0, summary.failCount)
-                    val image = db.resourceDao().getAllResourcesOrderedList().single()
+                    val images = db.resourceDao().getAllResourcesOrderedList()
+                    val categories = db.categoryDao().getAllCategories()
+                    assertEquals(listOf("空收藏夹", "单张", "局域网", "同步 标签", "第二"),
+                        categories.map { it.name } + images.map { it.keywords })
+                    assertEquals(listOf(images.last()), db.resourceCategoryDao().getResourcesForCategoryList(categories[1].id))
+                    assertEquals(images, db.resourceCategoryDao().getResourcesForCategoryList(categories[2].id))
+                    val image = images.first()
                     if (attempt == 0) firstUseCount = image.useCount
                     assertEquals(firstUseCount, image.useCount)
                     assertEquals("同步 标签", image.keywords)
@@ -240,7 +251,7 @@ class LanSyncWindowsTest {
                     client.writeStatus(1)
                 }
                 val exported = ResourcePackageExportService(context, db).exportToZip(Uri.fromFile(upload), "SuzuEmojy")
-                assertEquals(1, exported.exportedCount)
+                assertEquals(2, exported.exportedCount)
                 repeat(2) { attempt ->
                     accept(client, LanTransfer.UPLOAD, fromComputer = attempt == 0)
                     assertEquals(1, client.upload(upload) { })
