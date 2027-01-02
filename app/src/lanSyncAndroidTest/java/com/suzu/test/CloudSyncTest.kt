@@ -11,6 +11,7 @@ import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.delete.ResourceDeletion
 import com.suzu.test.resource.sync.CloudSync
 import com.suzu.test.resource.sync.CloudAction
+import com.suzu.test.resource.sync.CloudRecent
 import com.suzu.test.resource.sync.CloudResetException
 import kotlinx.coroutines.runBlocking
 import org.eclipse.jgit.api.Git
@@ -38,24 +39,31 @@ class CloudSyncTest {
         }
         val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
         val dao = db.resourceDao()
+        var recent: CloudRecent? = null
 
-        suspend fun seed(color: Int, icon: Boolean): Long {
+        suspend fun add(color: Int): Long {
             val output = ByteArrayOutputStream()
             Bitmap.createBitmap(6, 5, Bitmap.Config.ARGB_8888).apply {
                 eraseColor(color)
                 compress(Bitmap.CompressFormat.PNG, 100, output)
                 recycle()
             }
-            val id = ResourceImportService(context, db).import(output.toByteArray()).resourceId
+            return ResourceImportService(context, db).import(output.toByteArray()).resourceId
+        }
+
+        suspend fun seed(color: Int, icon: Boolean): Long {
+            val id = add(color)
             val group = db.categoryDao().append("收藏", if (icon) "res:$id" else null)
             db.resourceCategoryDao().addResourcesToCategoryBatch(listOf(id), group)
             return id
         }
 
         suspend fun sync(action: CloudAction = CloudAction.SYNC, generation: String? = null): Int {
+            val gallery = CloudSync(context, db, action, generation)
             try {
-                return CloudSync(context, db, action, generation).run(origin.toURI().toString(), 101, "synthetic")
+                return gallery.run(origin.toURI().toString(), 101, "synthetic")
             } finally {
+                recent = gallery.recent
                 assertFalse(File(context.cacheDir, "cloud-transfer").exists())
             }
         }
@@ -78,19 +86,29 @@ class CloudSyncTest {
             val blue = b.seed(Color.BLUE, false)
             assertTrue(runCatching { a.sync(CloudAction.AUTOMATIC) }.exceptionOrNull() is IOException)
             assertEquals(1, a.sync())
+            val upload = checkNotNull(a.recent)
+            assertEquals(1, upload.uploaded)
+            assertEquals(0, upload.downloaded)
+            assertEquals(listOf(a.dao.getAllResourcesOrderedList().single().filename), upload.uploadFiles)
+            assertEquals(upload, CloudRecent.read(upload.json()))
             val sqlite = b.db.openHelper.writableDatabase
             sqlite.execSQL("""CREATE TRIGGER fail_apply BEFORE INSERT ON lan_sync_state
                 WHEN NEW.`key` GLOB 'revision:*' BEGIN SELECT RAISE(ABORT, 'test interruption'); END""")
             val failure = runCatching { b.sync() }.exceptionOrNull()
             assertTrue(failure.toString(), failure?.message?.contains("test interruption") == true)
+            assertEquals(null, b.recent)
             sqlite.execSQL("DROP TRIGGER fail_apply")
             assertEquals(1, b.dao.getAllResourcesOrderedList().size)
             assertEquals(2, a.sync(CloudAction.AUTOMATIC))
             val added = a.dao.getAllResourcesOrderedList().single { it.id != red }
+            assertEquals(1, a.recent?.downloaded)
+            assertEquals(listOf(added.filename), a.recent?.downloadFiles)
             a.dao.replaceKeywords(red, "电脑")
             ResourceDeletion(a.db, File(a.context.filesDir, "resources")).deleteBatch(listOf(added.id), null)
             assertEquals(1, a.sync())
+            assertEquals(1, a.recent?.removedCloud)
             assertEquals(1, b.sync())
+            assertEquals(1, b.recent?.removedLocal)
             assertTrue(b.context.noBackupFilesDir.list().orEmpty().isEmpty())
             val row = b.dao.getAllResourcesOrderedList().single()
             assertTrue(row.id != blue)
@@ -103,6 +121,7 @@ class CloudSyncTest {
             image.writeBytes(original.copyOf(8))
             b.db.categoryDao().rename(group.id, "常用")
             assertEquals(0, b.sync())
+            assertEquals(null, b.recent)
             assertEquals(8L, image.length())
             assertEquals(row.id, b.dao.getAllResourcesOrderedList().single().id)
             assertEquals(1, a.sync())
@@ -130,6 +149,35 @@ class CloudSyncTest {
             assertEquals(reset.generation, onB.generation)
             assertEquals(1, b.sync(CloudAction.RECONNECT, onB.generation))
             assertEquals(1, b.sync())
+            // Both edit different stickers offline, then exchange independent additions and removals.
+            val green = a.add(Color.GREEN)
+            val yellow = b.add(Color.YELLOW)
+            assertEquals(2, b.sync())
+            assertEquals(3, a.sync(CloudAction.AUTOMATIC))
+            assertEquals(1, a.recent?.uploaded)
+            assertEquals(1, a.recent?.downloaded)
+            assertEquals(3, b.sync())
+            a.dao.replaceKeywords(green, "绿色")
+            b.dao.replaceKeywords(yellow, "黄色")
+            assertEquals(3, a.sync())
+            assertEquals(3, b.sync())
+            assertEquals(3, a.sync())
+            for (phone in listOf(a, b)) {
+                assertTrue(phone.dao.getAllResourcesOrderedList().map { it.keywords }.containsAll(listOf("绿色", "黄色")))
+            }
+            ResourceDeletion(a.db, File(a.context.filesDir, "resources")).deleteBatch(listOf(green), null)
+            ResourceDeletion(b.db, File(b.context.filesDir, "resources")).deleteBatch(listOf(yellow), null)
+            a.add(Color.CYAN)
+            b.add(Color.MAGENTA)
+            assertEquals(3, a.sync())
+            assertEquals(3, b.sync())
+            val changes = checkNotNull(b.recent)
+            assertEquals(listOf(1, 1, 1, 1), listOf(changes.uploaded, changes.downloaded, changes.removedCloud, changes.removedLocal))
+            assertEquals(3, a.sync())
+            assertEquals(a.dao.getAllResourcesOrderedList().map { it.fileMd5 }.toSet(),
+                b.dao.getAllResourcesOrderedList().map { it.fileMd5 }.toSet())
+            assertEquals(3, b.sync())
+            assertEquals(null, b.recent)
         } finally {
             a.db.close()
             b.db.close()

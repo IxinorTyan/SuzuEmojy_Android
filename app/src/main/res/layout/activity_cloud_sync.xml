@@ -47,6 +47,37 @@
         <com.google.android.material.button.MaterialButton android:id="@+id/objectStorage"
             style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="10dp" android:text="S3 兼容存储（高级）" android:visibility="gone" />
+        <com.google.android.material.card.MaterialCardView android:id="@+id/recent"
+            style="@style/Widget.Suzu.Card" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="16dp" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="center_vertical" android:orientation="horizontal">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content"
+                        android:text="最近变动" android:textAppearance="@style/TextAppearance.Suzu.Section" />
+                    <TextView android:id="@+id/recentTime" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:gravity="end" android:layout_marginStart="8dp"
+                        android:textAppearance="@style/TextAppearance.Suzu.Secondary" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:gravity="center_vertical" android:orientation="horizontal">
+                    <TextView android:id="@+id/uploaded" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+                    <LinearLayout android:id="@+id/uploadSamples" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:orientation="horizontal" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" android:gravity="center_vertical" android:orientation="horizontal">
+                    <TextView android:id="@+id/downloaded" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+                    <LinearLayout android:id="@+id/downloadSamples" android:layout_width="wrap_content"
+                        android:layout_height="wrap_content" android:orientation="horizontal" />
+                </LinearLayout>
+                <TextView android:id="@+id/removed" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp" android:textAppearance="@style/TextAppearance.Suzu.Secondary" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
         <com.google.android.material.card.MaterialCardView android:id="@+id/schedule"
             style="@style/Widget.Suzu.Card" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="12dp" android:clickable="true" android:focusable="true" android:visibility="gone">

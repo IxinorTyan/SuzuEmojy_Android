@@ -8,6 +8,7 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.text.format.DateUtils
+import android.widget.LinearLayout
 import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
@@ -16,14 +17,21 @@ import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.bumptech.glide.Glide
+import com.bumptech.glide.load.engine.DiskCacheStrategy
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivityCloudSyncBinding
 import com.suzu.test.databinding.DialogObjectStorageBinding
+import com.suzu.test.databinding.ItemHomeRecentThumbBinding
 import com.suzu.test.resource.sync.CloudAction
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.File
 import java.net.URI
 
 class CloudSyncActivity : AppCompatActivity() {
@@ -68,7 +76,7 @@ class CloudSyncActivity : AppCompatActivity() {
         }
         lifecycleScope.launch {
             repeatOnLifecycle(Lifecycle.State.RESUMED) {
-                model.state.collect { state ->
+                model.state.collectLatest { state ->
                     binding.account.text = state.account.ifEmpty { "GitHub" }
                     binding.account.setCompoundDrawablesRelativeWithIntrinsicBounds(
                         if (state.s3) R.drawable.ic_cloud_sync else R.drawable.ic_about_github, 0, 0, 0)
@@ -102,6 +110,19 @@ class CloudSyncActivity : AppCompatActivity() {
                             .setPositiveButton("重新同步") { _, _ -> model.sync(CloudAction.RECONNECT, state.generation) }
                             .show()
                     }
+                    val change = state.recent?.takeIf { state.step == CloudStep.SYNC }
+                    binding.recent.isVisible = change != null
+                    if (change != null) {
+                        binding.recentTime.text = DateUtils.formatDateTime(this@CloudSyncActivity, change.time,
+                            DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
+                        binding.uploaded.text = "上传 ${change.uploaded} 张"
+                        binding.downloaded.text = "下载 ${change.downloaded} 张"
+                        binding.removed.text = "云端移除 ${change.removedCloud} 张　　本机移除 ${change.removedLocal} 张"
+                        binding.uploadSamples.removeAllViews()
+                        binding.downloadSamples.removeAllViews()
+                        showSamples(binding.uploadSamples, change.uploadFiles)
+                        showSamples(binding.downloadSamples, change.downloadFiles)
+                    }
                 }
             }
         }
@@ -110,6 +131,22 @@ class CloudSyncActivity : AppCompatActivity() {
     override fun onDestroy() {
         reconnect?.dismiss()
         super.onDestroy()
+    }
+
+    private suspend fun showSamples(strip: LinearLayout, names: List<String>) {
+        val files = withContext(Dispatchers.IO) {
+            names.map { File(filesDir, "resources/$it") }.filter { it.isFile }
+        }
+        val size = (32 * resources.displayMetrics.density).toInt()
+        for (file in files) {
+            val thumb = ItemHomeRecentThumbBinding.inflate(layoutInflater, strip, false)
+            thumb.root.layoutParams.width = size
+            thumb.root.foreground = null
+            thumb.ivRecentThumb.contentDescription = file.name
+            strip.addView(thumb.root)
+            Glide.with(this).asBitmap().load(file).override(size).diskCacheStrategy(DiskCacheStrategy.NONE)
+                .into(thumb.ivRecentThumb)
+        }
     }
 
     private fun manage() {

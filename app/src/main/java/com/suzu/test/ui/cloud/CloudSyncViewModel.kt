@@ -4,6 +4,7 @@ import android.app.Application
 import androidx.lifecycle.AndroidViewModel
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.resource.sync.CloudAction
+import com.suzu.test.resource.sync.CloudRecent
 import com.suzu.test.resource.sync.CloudResetException
 import com.suzu.test.resource.sync.CloudSync
 import kotlinx.coroutines.CancellationException
@@ -26,7 +27,7 @@ internal enum class CloudStep(val action: String?) {
 internal data class CloudState(
     val step: CloudStep, val message: String, val account: String = "", val code: String = "",
     val url: String = "", val canCreate: Boolean = false, val s3: Boolean = false, val percent: Int? = null,
-    val generation: String? = null, val hours: Int = 0, val lastSync: Long = 0
+    val generation: String? = null, val hours: Int = 0, val lastSync: Long = 0, val recent: CloudRecent? = null
 )
 
 class CloudSyncViewModel(app: Application) : AndroidViewModel(app) {
@@ -68,6 +69,7 @@ internal class CloudSession private constructor(private val app: Application) {
     private var pending: JSONObject? = null
     private var hours = 0
     private val lastSync get() = saved?.optLong("lastSync") ?: 0L
+    private val recent get() = saved?.optJSONObject("recent")?.let { CloudRecent.read(it) }
 
     private val loaded = scope.launch(Dispatchers.IO) {
         try {
@@ -84,7 +86,8 @@ internal class CloudSession private constructor(private val app: Application) {
     private fun ready() {
         mutable.value = saved?.let {
             CloudState(CloudStep.SYNC, it.optString("status", "同步表情、分组和关键词，包括删除操作。"),
-                it.getString("name"), s3 = it.optString("provider") == "s3", hours = hours, lastSync = lastSync)
+                it.getString("name"), s3 = it.optString("provider") == "s3", hours = hours, lastSync = lastSync,
+                recent = recent)
         } ?: CloudState(CloudStep.LOGIN, "连接或创建私有图库。手机和电脑请使用同一 GitHub 账号。")
     }
 
@@ -165,6 +168,7 @@ internal class CloudSession private constructor(private val app: Application) {
         val message = (if (paused) "定时同步已暂停。" else "") + result.message
         if (paused || e is CloudResetException) {
             saved?.let { session ->
+                if (e is CloudResetException) session.remove("recent")
                 session.put("lastSync", 0).put("status", message)
                 try {
                     vault.save(session)
@@ -174,7 +178,7 @@ internal class CloudSession private constructor(private val app: Application) {
                 }
             }
         }
-        mutable.value = result.copy(message = message, hours = hours, lastSync = lastSync)
+        mutable.value = result.copy(message = message, hours = hours, lastSync = lastSync, recent = recent)
     }
 
     internal fun login() = run("正在获取登录码…") {
@@ -240,6 +244,7 @@ internal class CloudSession private constructor(private val app: Application) {
         val session = checkNotNull(saved)
         if (action == CloudAction.CLEAR) {
             stopSchedule()
+            session.remove("recent")
             session.put("lastSync", 0).remove("status")
             vault.save(session)
         }
@@ -264,6 +269,7 @@ internal class CloudSession private constructor(private val app: Application) {
             else -> "同步完成，共 $count 张表情。"
         }
         if (action != CloudAction.CLEAR) session.put("lastSync", System.currentTimeMillis())
+        gallery.recent?.let { session.put("recent", it.json()) }
         vault.save(session.put("status", result))
         ready()
     }

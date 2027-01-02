@@ -10,6 +10,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.InputStream
@@ -19,6 +20,25 @@ import java.util.UUID
 
 internal enum class CloudAction { SYNC, CLEAR, RECONNECT, AUTOMATIC }
 internal class CloudResetException(val generation: String) : IOException("云图库已被清空，需要重新确认同步。")
+
+/** Keep only filenames of existing local images, never image data or a second thumbnail cache. */
+internal data class CloudRecent(
+    val time: Long, val uploaded: Int, val downloaded: Int, val removedCloud: Int, val removedLocal: Int,
+    val uploadFiles: List<String>, val downloadFiles: List<String>
+) {
+    fun json(): JSONObject = JSONObject().put("time", time)
+        .put("uploaded", uploaded).put("downloaded", downloaded)
+        .put("removedCloud", removedCloud).put("removedLocal", removedLocal)
+        .put("uploadFiles", JSONArray(uploadFiles)).put("downloadFiles", JSONArray(downloadFiles))
+
+    companion object {
+        fun read(value: JSONObject): CloudRecent {
+            fun names(key: String) = value.getJSONArray(key).let { list -> List(list.length(), list::getString) }
+            return CloudRecent(value.getLong("time"), value.getInt("uploaded"), value.getInt("downloaded"),
+                value.getInt("removedCloud"), value.getInt("removedLocal"), names("uploadFiles"), names("downloadFiles"))
+        }
+    }
+}
 
 internal interface CloudStore {
     suspend fun clearCloud(marker: ByteArray, progress: (String, Int, Int) -> Unit)
@@ -34,6 +54,8 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
                          private val progress: (String, Int, Int) -> Unit = { _, _, _ -> }) {
     private val gallery = AndroidSyncLibrary(context, db)
     var skipped = 0
+        private set
+    var recent: CloudRecent? = null
         private set
 
     suspend fun sync(owner: String, repoId: Long, token: String): Int =
@@ -63,6 +85,7 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
     }
 
     private suspend fun round(store: CloudStore, identity: String): Int {
+        recent = null
         val empty = SyncLibrary(emptyList(), emptyList())
         if (action == CloudAction.CLEAR) {
             progress("正在清空云端图库…", 0, 0)
@@ -172,6 +195,15 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
             progress("正在更新本机图库…", 0, 0)
             gallery.apply(before, approved, prepared, common)
             journal.delete()
+            val added = files.keys.filterNot { old?.files?.containsKey(it) == true }
+            val received = prepared.resources.values
+            val removedCloud = remote.resources.size + added.size - published.resources.size
+            val removedLocal = before.library.resources.size + received.size - approved.target.resources.size
+            if (added.isNotEmpty() || received.isNotEmpty() || removedCloud != 0 || removedLocal != 0) {
+                recent = CloudRecent(System.currentTimeMillis(), added.size, received.size, removedCloud, removedLocal,
+                    added.take(4).map { before.rows.resources.getValue(it).filename },
+                    received.take(4).map { it.filename })
+            }
             approved.target.resources.size
         }
     }
