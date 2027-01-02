@@ -44,10 +44,12 @@ internal data class SyncHistory(val peer: String, val revision: String?, private
 
     /** Encode before taking Room's writer. Normal complete rounds don't need to load the old library. */
     suspend fun prepare(state: LanSyncStateDao, plan: SyncPlan, common: Checkpoint?): Update {
+        // A repaired file can now receive an edit from the current cloud revision.
+        val retryHeld = plan.revision == revision && common?.revision == revision && common.held.isNotEmpty()
         if (!syncId.matches(peer) || !syncId.matches(plan.revision) ||
-            plan.revision == revision || plan.revision == previous) mismatch()
+            (plan.revision == revision && !retryHeld) || plan.revision == previous) mismatch()
         if (common != null && common.history != this) mismatch()
-        val parent = if (common == null) revision else common.revision
+        val parent = if (retryHeld) previous else if (common == null) revision else common.revision
         // A legacy install has a revision but cannot reconstruct its skipped rows from local edits.
         if (plan.held.isNotEmpty() && revision != null && !known) return Update(null, emptyList())
         val prior = if (plan.held.isEmpty()) null else (common ?: match(state, parent)).library

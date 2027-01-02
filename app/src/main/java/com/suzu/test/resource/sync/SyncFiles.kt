@@ -65,7 +65,10 @@ internal class SyncFiles(private val context: Context, private val db: SuzuDatab
             if (cloud != null) {
                 cloud.stage(assets, resourceDir, prefix, targets, iconPaths) { file, spec ->
                     val row = inspectAsset(file, spec, file.extension == "gif", System.currentTimeMillis())
-                    additions[spec.key] = row ?: throw IOException("云图库图片校验失败。")
+                    if (row == null) {
+                        check(file.delete())
+                        rejected.add(spec.key)
+                    } else additions[spec.key] = row
                 }
             } else if (incoming != null) ZipFile(incoming).use { zip ->
                 ReceivedPackageValidation.checkEntries(zip, streaming, context.filesDir.usableSpace)

@@ -10,13 +10,17 @@ import java.io.IOException
 import java.security.MessageDigest
 
 /** Hand objects straight to the existing sync transaction; never expand a second library. */
-internal class CloudIncoming(private val store: CloudStore, private val names: Map<String, String>) {
+internal class CloudIncoming(private val store: CloudStore, private val names: Map<String, String>,
+                             private val progress: (String, Int, Int) -> Unit) {
     suspend fun stage(
         assets: SyncAssets, directory: File, prefix: String, targets: PackageIcons.Targets,
         icons: MutableMap<String, String>, accept: (File, StreamedSpec) -> Unit
     ) {
         val images = assets.keys.associateBy { imagePath(names.getValue(it)) }
         val attachments = assets.icons.associateBy(::iconPath)
+        var done = 0
+        val total = images.size + attachments.size
+        progress("正在下载", 0, total)
         store.download(images.keys + attachments.keys) { path, stream ->
             val name = path.substringAfterLast('/')
             val hash = name.substringBefore('.')
@@ -57,6 +61,7 @@ internal class CloudIncoming(private val store: CloudStore, private val names: M
                 if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw IOException("分组图标无法读取。")
                 icons[attachments.getValue(path)] = "file:category_icons/${file.name}"
             }
+            progress("正在下载", ++done, total)
         }
     }
 }

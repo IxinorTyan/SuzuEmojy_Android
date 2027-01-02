@@ -9,6 +9,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
 import androidx.activity.viewModels
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
@@ -18,11 +19,13 @@ import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivityCloudSyncBinding
 import com.suzu.test.databinding.DialogObjectStorageBinding
+import com.suzu.test.resource.sync.CloudAction
 import kotlinx.coroutines.launch
 import java.net.URI
 
 class CloudSyncActivity : AppCompatActivity() {
     private val model: CloudSyncViewModel by viewModels()
+    private var reconnect: AlertDialog? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,6 +35,16 @@ class CloudSyncActivity : AppCompatActivity() {
         binding.create.setOnClickListener { open(GitHubLogin.CREATE) }
         binding.objectStorage.setOnClickListener { configureStorage() }
         binding.disconnect.setOnClickListener { model.disconnect() }
+        binding.clearCloud.setOnClickListener {
+            val state = model.state.value
+            if (state.step != CloudStep.SYNC) return@setOnClickListener
+            MaterialAlertDialogBuilder(this)
+                .setTitle("清空云端图库？")
+                .setMessage("将清空 ${state.account} 中的云端图库。本机图片会保留，清空操作无法撤销。")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("清空云端图库") { _, _ -> model.sync(CloudAction.CLEAR) }
+                .show()
+        }
         binding.action.setOnClickListener {
             val state = model.state.value
             when (state.step) {
@@ -52,7 +65,11 @@ class CloudSyncActivity : AppCompatActivity() {
                     binding.status.text = state.message
                     binding.code.text = state.code
                     binding.code.isVisible = state.code.isNotEmpty()
-                    binding.progress.isVisible = state.step == CloudStep.BUSY || state.step == CloudStep.CODE
+                    binding.progress.isVisible = state.step == CloudStep.CODE ||
+                        (state.step == CloudStep.BUSY && state.percent == null)
+                    binding.transferProgress.isVisible = state.percent != null
+                    state.percent?.let { binding.transferProgress.setProgressCompat(it, false) }
+                    binding.clearCloud.isVisible = state.step == CloudStep.SYNC
                     binding.action.text = state.step.action
                     binding.action.isVisible = state.step.action != null
                     binding.create.isVisible = state.canCreate
@@ -60,9 +77,23 @@ class CloudSyncActivity : AppCompatActivity() {
                     binding.disconnect.isVisible = state.step != CloudStep.BUSY && state.step != CloudStep.CODE &&
                         (state.step != CloudStep.LOGIN || state.account.isNotEmpty())
                     if (state.step == CloudStep.CODE && model.openedCode != state.code) openCode(state)
+                    if (state.step == CloudStep.RECONNECT && reconnect?.isShowing != true) {
+                        reconnect = MaterialAlertDialogBuilder(this@CloudSyncActivity)
+                            .setTitle("重新同步图库？")
+                            .setMessage("云端图库已被清空。继续同步会将本机图片重新上传到 ${state.account}。")
+                            .setNegativeButton("取消") { _, _ -> model.cancelReconnect() }
+                            .setOnCancelListener { model.cancelReconnect() }
+                            .setPositiveButton("重新同步") { _, _ -> model.sync(CloudAction.RECONNECT, state.generation) }
+                            .show()
+                    }
                 }
             }
         }
+    }
+
+    override fun onDestroy() {
+        reconnect?.dismiss()
+        super.onDestroy()
     }
 
     private fun configureStorage() {

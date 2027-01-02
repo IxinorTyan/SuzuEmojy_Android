@@ -9,6 +9,10 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.net.URL
+import java.net.URLEncoder
+import android.util.Xml
+import org.xmlpull.v1.XmlPullParser
+import org.json.JSONObject
 import java.security.MessageDigest
 import java.time.Instant
 import java.time.ZoneOffset
@@ -22,10 +26,12 @@ import javax.net.ssl.HttpsURLConnection
 /** Path-style S3. Only the manifest is mutable; all other library keys are content-addressed. */
 internal class CloudS3(
     endpoint: String, private val region: String, bucket: String,
-    private val accessKey: String, private val secretKey: String
+    private val accessKey: String, private val secretKey: String,
+    private val progress: (String, Int, Int) -> Unit = { _, _, _ -> }
 ) : CloudStore {
     val identity: String
     private var etag: String? = null
+    private var assets = ""
 
     init {
         val uri = URI(endpoint)
@@ -50,7 +56,7 @@ internal class CloudS3(
         // Keys contain only validated bucket names, fixed ASCII paths and hex digests.
         val headers = "host:${url.authority}\nx-amz-content-sha256:$digest\nx-amz-date:$time\n"
         val names = "host;x-amz-content-sha256;x-amz-date"
-        val request = "${connection.requestMethod}\n${url.path}\n\n$headers\n$names\n$digest"
+        val request = "${connection.requestMethod}\n${url.path}\n${url.query.orEmpty()}\n$headers\n$names\n$digest"
         val key = mac(mac(mac(mac(("AWS4" + secretKey).toByteArray(), day), region), "s3"), "aws4_request")
         val stringToSign = "AWS4-HMAC-SHA256\n$time\n$scope\n${PackageIcons.sha256(request.toByteArray())}"
         val signature = mac(key, stringToSign).cloudHex()
@@ -64,7 +70,8 @@ internal class CloudS3(
         method: String, path: String, condition: String? = null, bytes: ByteArray? = null, file: File? = null,
         response: (HttpsURLConnection) -> T
     ): T {
-        val connection = URL(identity + path).openConnection() as HttpsURLConnection
+        val root = if (path.startsWith("?")) identity.removeSuffix("suzuemojy/v1/") else identity
+        val connection = URL(root + path).openConnection() as HttpsURLConnection
         try {
             connection.requestMethod = method
             connection.connectTimeout = 15000
@@ -135,14 +142,70 @@ internal class CloudS3(
                 if (body.size() + count > 24 * 1024 * 1024) throw IOException("云图库清单过大。")
                 body.write(buffer, 0, count)
             }
-            body.toByteArray()
+            body.toByteArray().also { bytes ->
+                val doc = JSONObject(bytes.decodeToString())
+                if (!doc.isNull("generation")) assets = doc.getString("generation") + "/"
+            }
         }
+    }
+
+    private fun listImages(): List<String> {
+        val keys = mutableListOf<String>()
+        val owned = Regex("suzuemojy/v1/([a-f0-9]{32}/)?data/(images|category_icons)/[a-f0-9]{2}/[a-f0-9]{64}\\.(png|gif|jpg|jpeg|webp|bmp)")
+        var cursor = ""
+        do {
+            var truncated = false
+            var next = ""
+            request("GET", "?${cursor}list-type=2&prefix=suzuemojy%2Fv1%2F") { connection ->
+                requireSuccess(connection.responseCode)
+                connection.inputStream.use { body ->
+                    val xml = Xml.newPullParser()
+                    xml.setInput(body, "UTF-8")
+                    require(xml.nextTag() == XmlPullParser.START_TAG && xml.name == "ListBucketResult") { "无法列出云图库文件。" }
+                    while (xml.next() != XmlPullParser.END_DOCUMENT) {
+                        if (xml.eventType != XmlPullParser.START_TAG) continue
+                        when (xml.name) {
+                            "Key" -> xml.nextText().takeIf(owned::matches)?.let { keys.add(it.removePrefix("suzuemojy/v1/")) }
+                            "IsTruncated" -> truncated = xml.nextText() == "true"
+                            "NextContinuationToken" -> next = xml.nextText()
+                        }
+                    }
+                }
+            }
+            if (!truncated) break
+            require(next.isNotEmpty()) { "云图库文件列表不完整。" }
+            val encoded = URLEncoder.encode(next, "UTF-8").replace("+", "%20").replace("*", "%2A").replace("%7E", "~")
+            cursor = "continuation-token=$encoded&"
+        } while (true)
+        return keys
+    }
+
+    override suspend fun clearCloud(marker: ByteArray, progress: (String, Int, Int) -> Unit) {
+        val expected = request("HEAD", MANIFEST) {
+            if (it.responseCode == 404) "*" else {
+                requireSuccess(it.responseCode)
+                tag(it.getHeaderField("ETag"))
+            }
+        }
+        val keys = listImages()
+        if (expected == "*") checkConditions()
+        val locked = JSONObject(marker.decodeToString()).put("clearing", true).toString().toByteArray()
+        val lease = request("PUT", MANIFEST, expected, locked) {
+            requireSuccess(it.responseCode)
+            tag(it.getHeaderField("ETag"))
+        }
+        for ((index, key) in keys.withIndex()) {
+            currentCoroutineContext().ensureActive()
+            request("DELETE", key) { requireSuccess(it.responseCode) }
+            progress("正在清空云端图库", index + 1, keys.size)
+        }
+        request("PUT", MANIFEST, lease, marker) { requireSuccess(it.responseCode) }
     }
 
     override suspend fun download(paths: Collection<String>, write: suspend (String, InputStream) -> Unit) {
         for (path in paths) {
             currentCoroutineContext().ensureActive()
-            request("GET", path) { connection ->
+            request("GET", assets + path) { connection ->
                 requireSuccess(connection.responseCode)
                 connection.inputStream.use { write(path, it) }
             }
@@ -151,9 +214,10 @@ internal class CloudS3(
 
     override suspend fun publish(revision: String, manifest: ByteArray, paths: Set<String>, added: Map<String, File>) {
         if (etag == null) checkConditions()
+        var done = 0
         for ((path, source) in added) {
             currentCoroutineContext().ensureActive()
-            val status = request("PUT", path, "*", file = source) { it.responseCode }
+            val status = request("PUT", assets + path, "*", file = source) { it.responseCode }
             if (status == 412) {
                 // A previous upload may have succeeded even though the manifest was never published.
                 download(listOf(path)) { _, input ->
@@ -169,7 +233,9 @@ internal class CloudS3(
                         throw IOException("云端已有图片校验失败。")
                 }
             } else requireSuccess(status)
+            progress("正在上传图片", ++done, added.size)
         }
+        progress("正在更新云图库…", 0, 0)
         currentCoroutineContext().ensureActive()
         request("PUT", MANIFEST, etag ?: "*", manifest) { requireSuccess(it.responseCode) }
     }

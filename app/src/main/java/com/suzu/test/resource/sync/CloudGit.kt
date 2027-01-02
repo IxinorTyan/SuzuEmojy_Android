@@ -2,6 +2,7 @@ package com.suzu.test.resource.sync
 
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.isActive
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.dircache.DirCache
 import org.eclipse.jgit.dircache.DirCacheEntry
@@ -12,6 +13,7 @@ import org.eclipse.jgit.lib.NullProgressMonitor
 import org.eclipse.jgit.lib.ObjectId
 import org.eclipse.jgit.lib.ObjectIdRef
 import org.eclipse.jgit.lib.PersonIdent
+import org.eclipse.jgit.lib.ProgressMonitor
 import org.eclipse.jgit.lib.Ref
 import org.eclipse.jgit.lib.Repository
 import org.eclipse.jgit.storage.pack.PackConfig
@@ -27,7 +29,8 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 
 /** One shallow tree, no checkout. Each requested batch owns its own temporary object store. */
-internal class CloudGit(private val scratch: File, private val remote: String, token: String) : CloudStore, AutoCloseable {
+internal class CloudGit(private val scratch: File, private val remote: String, token: String,
+                        private val progress: (String, Int, Int) -> Unit) : CloudStore, AutoCloseable {
     private val auth = UsernamePasswordCredentialsProvider("x-access-token", token)
     private val git = Git.init().setBare(true).setDirectory(File(scratch, "meta")).call()
     private val repo get() = git.repository
@@ -97,6 +100,18 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
     }
 
     override suspend fun publish(revision: String, manifest: ByteArray, paths: Set<String>, added: Map<String, File>) {
+        commit(revision, manifest, paths, added, false)
+    }
+
+    override suspend fun clearCloud(marker: ByteArray, progress: (String, Int, Int) -> Unit) {
+        if (read() == null) return
+        val owned = Regex("data/(images|category_icons)/[a-f0-9]{2}/[a-f0-9]{64}\\.(png|gif|jpg|jpeg|webp|bmp)")
+        require(tree.keys.all(owned::matches)) { "图库分支中存在其他文件，未清空。" }
+        commit(org.json.JSONObject(marker.decodeToString()).getString("revision"), marker, emptySet(), emptyMap(), true)
+    }
+
+    private suspend fun commit(revision: String, manifest: ByteArray, paths: Set<String>, added: Map<String, File>, reset: Boolean) {
+        var packed = 0
         val next = repo.newObjectInserter().use { inserter ->
             val index = DirCache.newInCore()
             val builder = index.builder()
@@ -112,6 +127,7 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
                     check(sha.digest().cloudHex() == path.substringAfterLast('/').substringBefore('.')) {
                         "图库文件已修改，请重新同步。"
                     }
+                    progress("正在打包图片", ++packed, added.size)
                     inserted
                 }
                 builder.add(DirCacheEntry(path).apply {
@@ -123,7 +139,7 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
             val actor = PersonIdent("SuzuEmojy Sync", "sync@users.noreply.github.com")
             val commit = CommitBuilder().apply {
                 setTreeId(index.writeTree(inserter))
-                head?.let { setParentId(it) }
+                if (!reset) head?.let { setParentId(it) }
                 author = actor
                 committer = actor
                 message = revision
@@ -131,11 +147,30 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
             inserter.insert(commit).also { inserter.flush() }
         }
         currentCoroutineContext().ensureActive()
-        val update = RemoteRefUpdate(repo, next.name, next, BRANCH, false, null, head ?: ObjectId.zeroId())
+        val update = RemoteRefUpdate(repo, next.name, next, BRANCH, reset, null, head ?: ObjectId.zeroId())
+        val context = currentCoroutineContext()
+        val label = if (reset) "正在清空云端图库" else "正在上传到 GitHub"
+        progress(label, 0, 0)
         transport(repo).use { tx ->
             // PNGs and GIFs are already compressed; avoid keeping the delta window in memory.
             tx.setPackConfig(PackConfig(repo).apply { setDeltaCompress(false); setThreads(1) })
-            tx.push(NullProgressMonitor.INSTANCE, listOf(update))
+            tx.push(object : ProgressMonitor {
+                private var total = 0
+                private var done = 0
+                override fun start(totalTasks: Int) = Unit
+                override fun beginTask(title: String, totalWork: Int) {
+                    done = 0
+                    total = totalWork.coerceAtLeast(0)
+                    progress(label, 0, total)
+                }
+                override fun update(completed: Int) {
+                    done += completed
+                    if (total > 0 && (done % 8 == 0 || done >= total)) progress(label, done, total)
+                }
+                override fun endTask() = progress(label, 0, 0)
+                override fun isCancelled() = !context.isActive
+                override fun showDuration(enabled: Boolean) = Unit
+            }, listOf(update))
         }
         when (update.status) {
             RemoteRefUpdate.Status.OK, RemoteRefUpdate.Status.UP_TO_DATE -> Unit

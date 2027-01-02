@@ -10,6 +10,8 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.delete.ResourceDeletion
 import com.suzu.test.resource.sync.CloudSync
+import com.suzu.test.resource.sync.CloudAction
+import com.suzu.test.resource.sync.CloudResetException
 import kotlinx.coroutines.runBlocking
 import org.eclipse.jgit.api.Git
 import org.junit.Assert.assertEquals
@@ -50,9 +52,9 @@ class CloudSyncTest {
             return id
         }
 
-        suspend fun sync(): Int {
+        suspend fun sync(action: CloudAction = CloudAction.SYNC, generation: String? = null): Int {
             try {
-                return CloudSync(context, db).run(origin.toURI().toString(), 101, "synthetic")
+                return CloudSync(context, db, action, generation).run(origin.toURI().toString(), 101, "synthetic")
             } finally {
                 assertFalse(File(context.cacheDir, "cloud-transfer").exists())
             }
@@ -95,15 +97,38 @@ class CloudSyncTest {
             val group = b.db.categoryDao().getAllCategories().single()
             assertTrue(group.iconPath!!.startsWith("file:category_icons/"))
             assertEquals(listOf(group.id), b.db.resourceCategoryDao().getCategoryIdsByResourceId(row.id))
+            val image = File(b.context.filesDir, "resources/${row.filename}")
+            val original = image.readBytes()
+            image.writeBytes(original.copyOf(8))
             b.db.categoryDao().rename(group.id, "常用")
-            assertEquals(1, b.sync())
+            assertEquals(0, b.sync())
+            assertEquals(8L, image.length())
+            assertEquals(row.id, b.dao.getAllResourcesOrderedList().single().id)
             assertEquals(1, a.sync())
             assertEquals("常用", a.db.categoryDao().getAllCategories().single().name)
+            a.dao.replaceKeywords(red, "远端修改")
+            assertEquals(1, a.sync())
+            assertEquals(0, b.sync())
+            assertEquals(0, b.sync())
+            image.writeBytes(original)
+            assertEquals(1, b.sync())
+            assertEquals("远端修改", b.dao.getAllResourcesOrderedList().single().keywords)
             a.dao.replaceKeywords(red, "编辑")
             ResourceDeletion(b.db, File(b.context.filesDir, "resources")).deleteBatch(listOf(row.id), null)
             assertEquals(0, b.sync())
             assertTrue(runCatching { a.sync() }.exceptionOrNull() is IOException)
             assertEquals("编辑", a.dao.getAllResourcesOrderedList().single().keywords)
+            assertEquals(0, b.sync(CloudAction.CLEAR))
+            val first = runCatching { a.sync() }.exceptionOrNull() as CloudResetException
+            assertEquals("编辑", a.dao.getAllResourcesOrderedList().single().keywords)
+            assertEquals(0, b.sync(CloudAction.CLEAR))
+            assertTrue(runCatching { a.sync(CloudAction.RECONNECT, first.generation) }.exceptionOrNull() is IOException)
+            val reset = runCatching { a.sync() }.exceptionOrNull() as CloudResetException
+            assertEquals(1, a.sync(CloudAction.RECONNECT, reset.generation))
+            val onB = runCatching { b.sync() }.exceptionOrNull() as CloudResetException
+            assertEquals(reset.generation, onB.generation)
+            assertEquals(1, b.sync(CloudAction.RECONNECT, onB.generation))
+            assertEquals(1, b.sync())
         } finally {
             a.db.close()
             b.db.close()

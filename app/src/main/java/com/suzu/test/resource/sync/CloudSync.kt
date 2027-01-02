@@ -17,15 +17,24 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
+internal enum class CloudAction { SYNC, CLEAR, RECONNECT }
+internal class CloudResetException(val generation: String) : IOException("云图库已被清空，需要重新确认同步。")
+
 internal interface CloudStore {
+    suspend fun clearCloud(marker: ByteArray, progress: (String, Int, Int) -> Unit)
     fun read(): ByteArray?
     fun checkTree(paths: Set<String>) = Unit
     suspend fun download(paths: Collection<String>, write: suspend (String, InputStream) -> Unit)
     suspend fun publish(revision: String, manifest: ByteArray, paths: Set<String>, added: Map<String, File>)
 }
 
-internal class CloudSync(private val context: Context, db: SuzuDatabase) {
+internal class CloudSync(private val context: Context, db: SuzuDatabase,
+                         private val action: CloudAction = CloudAction.SYNC,
+                         private val confirmedGeneration: String? = null,
+                         private val progress: (String, Int, Int) -> Unit = { _, _, _ -> }) {
     private val gallery = AndroidSyncLibrary(context, db)
+    var skipped = 0
+        private set
 
     suspend fun sync(owner: String, repoId: Long, token: String): Int =
         run("https://github.com/$owner/SuzuEmojy-Library.git", repoId, token)
@@ -33,7 +42,7 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
     suspend fun syncS3(endpoint: String, region: String, bucket: String, accessKey: String, secretKey: String): Int =
         withContext(Dispatchers.IO) {
             lock.withLock {
-                val store = CloudS3(endpoint, region, bucket, accessKey, secretKey)
+                val store = CloudS3(endpoint, region, bucket, accessKey, secretKey, progress)
                 round(store, store.identity)
             }
         }
@@ -45,7 +54,7 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
             if (scratch.exists()) check(scratch.deleteRecursively())
             try {
                 System.setProperty("user.home", scratch.path)
-                CloudGit(scratch, remote, token).use { round(it, "github:$repoId") }
+                CloudGit(scratch, remote, token, progress).use { round(it, "github:$repoId") }
             } finally {
                 if (previousHome != null) System.setProperty("user.home", previousHome) else System.clearProperty("user.home")
                 if (scratch.exists()) check(scratch.deleteRecursively())
@@ -54,17 +63,32 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
     }
 
     private suspend fun round(store: CloudStore, identity: String): Int {
-        val peer = PackageIcons.sha256(identity.toByteArray()).take(32)
+        val empty = SyncLibrary(emptyList(), emptyList())
+        if (action == CloudAction.CLEAR) {
+            progress("正在清空云端图库…", 0, 0)
+            val id = newId()
+            store.clearCloud(CloudManifest(id, empty, emptyMap(), JSONObject(), id).encode(null), progress)
+            return 0
+        }
+        progress("正在读取云端图库…", 0, 0)
+        val old = store.read()?.let { CloudManifest.read(it) }
+        val original = PackageIcons.sha256(identity.toByteArray()).take(32)
+        val peer = old?.generation?.let { PackageIcons.sha256("$original:$it".toByteArray()).take(32) } ?: original
         val journal = AtomicFile(File(context.noBackupFilesDir, "cloud-pending-$peer"))
         gallery.files.recovery.recover()
         val device = gallery.device()
+        progress("正在检查图库…", 0, 0)
         val before = gallery.capture(device, peer)
-        if (before.skipped.isNotEmpty()) throw IOException("部分图片无法校验，已暂停同步。")
+        if (action == CloudAction.RECONNECT && (confirmedGeneration == null || confirmedGeneration != old?.generation))
+            throw IOException("云图库已变更，请重新同步。")
+        if (old?.generation != null && before.revision == null && action != CloudAction.RECONNECT)
+            throw CloudResetException(old.generation)
+        val held = before.skipped
+        skipped = held.size
         val common = gallery.common(before)
-        val old = store.read()?.let { CloudManifest.read(it) }
         if (old == null && before.revision != null) throw IOException("原云图库已不可用，已暂停同步。")
         if (old != null) store.checkTree(old.paths())
-        val remote = old?.library ?: SyncLibrary(emptyList(), emptyList())
+        val remote = old?.library ?: empty
         val pending = if (journal.baseFile.exists() || File(journal.baseFile.path + ".bak").exists())
             JSONObject(journal.readFully().decodeToString()) else null
         // A previous publication may have succeeded even if we never received the response.
@@ -73,17 +97,20 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
         }
         val baseline = recovered?.let { SyncLibrary.read(it.getJSONObject("target")) } ?: common.library
         val restored = recovered?.let {
-            merge(SyncLibrary.read(it.getJSONObject("before")), baseline!!, before.library)
+            merge(SyncLibrary.read(it.getJSONObject("before")), baseline!!, before.library, held)
         }
-        val merged = merge(baseline, remote, restored?.target ?: before.library)
+        val merged = merge(baseline, remote, restored?.target ?: before.library, held, common.held)
         val target = merged.target
-        val changed = old == null || target != remote
+        // Keep the remote versions of unreadable local images out of the local apply plan.
+        val published = merged.nextBaseline(remote)
+        val changed = old == null || published != remote
         if (!changed && old!!.revision == before.revision && target == before.library) {
             journal.delete()
             return target.resources.size
         }
         val uploads = mutableMapOf<String, File>()
-        val files = target.resources.associate { item ->
+        val files = published.resources.withIndex().associate { (index, item) ->
+            if (index % 16 == 0) progress("正在准备图片", index, published.resources.size)
             item.key to (old?.files?.get(item.key) ?: run {
                 val asset = before.checks.getValue(item.key).asset
                 val source = File(context.filesDir, "resources/${asset.filename}")
@@ -110,19 +137,21 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
         val next = if (changed) {
             val revision = newId()
             val receipts = old?.receipts ?: JSONObject()
-            CloudManifest(revision, target, files, receipts.put(device, revision))
+            CloudManifest(revision, published, files, receipts.put(device, revision), old?.generation)
         } else old!!
         val bindings = merged.bindings.mapNotNull { (id, prior) ->
             if (restored == null) id to prior else restored.bindings[prior]?.let { id to it }
         }.toMap()
-        val plan = SyncPlan.create(before.library, emptySet(), next.revision, target, bindings,
-            emptySet(), SyncAssets(emptySet(), emptySet()))
-        val incoming = if (plan.receive.any) CloudIncoming(store, files) else null
-        gallery.files.withPrepared(before.icons, plan, null, true, cloud = incoming) { prepared ->
+        val plan = SyncPlan.create(before.library, held, next.revision, target, bindings,
+            held, SyncAssets(emptySet(), emptySet()))
+        val incoming = if (plan.receive.any) CloudIncoming(store, files, progress) else null
+        return gallery.files.withPrepared(before.icons, plan, null, true, cloud = incoming) { prepared ->
             currentCoroutineContext().ensureActive()
+            val approved = plan.afterValidation(prepared.rejected, prepared.rejected)
+            skipped += prepared.rejected.size
             if (changed) {
                 val entry = JSONObject().put("base", before.revision.orEmpty()).put("revision", next.revision)
-                    .put("before", before.library.json()).put("target", target.json())
+                    .put("before", before.library.json()).put("target", approved.nextBaseline(baseline).json())
                 // Preserve the last confirmed checkpoint if this follow-up push fails.
                 if (recovered != null) {
                     recovered.remove("confirmed")
@@ -138,14 +167,16 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
                 }
                 store.publish(next.revision, next.encode(old?.revision), next.paths(), uploads)
             }
-            gallery.apply(before, plan, prepared, common)
+            progress("正在更新本机图库…", 0, 0)
+            gallery.apply(before, approved, prepared, common)
             journal.delete()
+            approved.target.resources.size
         }
-        return target.resources.size
     }
 
-    private fun merge(base: SyncLibrary?, remote: SyncLibrary, local: SyncLibrary): SyncPlan {
-        val result = SyncMerge.reconcile(base, remote, local, newId())
+    private fun merge(base: SyncLibrary?, remote: SyncLibrary, local: SyncLibrary, held: Set<String>,
+                      previouslyHeld: Set<String> = emptySet()): SyncPlan {
+        val result = SyncMerge.reconcile(base, remote, local, newId(), held, previouslyHeld)
         if (result.conflicts.any { it.kind == SyncMerge.Kind.RESOURCE_DELETE_EDIT })
             throw IOException("同一张图片在一端被删除、另一端被修改，已暂停同步。")
         return result.other
@@ -158,13 +189,15 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase) {
 }
 
 private class CloudManifest(
-    val revision: String, val library: SyncLibrary, val files: Map<String, String>, val receipts: JSONObject
+    val revision: String, val library: SyncLibrary, val files: Map<String, String>, val receipts: JSONObject,
+    val generation: String?
 ) {
     fun paths(): Set<String> = files.values.mapTo(mutableSetOf(), ::imagePath).apply {
         for (group in library.categories) group.icon?.takeIf { it.type == "image" }?.let { add(iconPath(it.value)) }
     }
 
-    fun encode(parent: String?): ByteArray = JSONObject().put("version", 1).put("revision", revision)
+    fun encode(parent: String?): ByteArray = JSONObject().put("version", if (generation == null) 1 else 2)
+        .put("generation", generation).put("revision", revision)
         .put("parent", parent ?: JSONObject.NULL).put("library", library.json())
         .put("files", JSONObject(files)).put("receipts", receipts).toString().toByteArray()
 
@@ -173,7 +206,10 @@ private class CloudManifest(
         fun read(bytes: ByteArray): CloudManifest {
             val doc = JSONObject(bytes.decodeToString())
             val revision = doc.getString("revision")
-            require(doc.getInt("version") == 1 && syncId.matches(revision)) { "云图库清单格式不正确。" }
+            val generation = if (doc.isNull("generation")) null else doc.getString("generation")
+            require(syncId.matches(revision) && (if (generation == null) doc.getInt("version") == 1
+                else doc.getInt("version") == 2 && syncId.matches(generation))) { "云图库清单格式不正确。" }
+            if (doc.optBoolean("clearing")) throw IOException("云端清空尚未完成，请稍后重试或重新清空。")
             val library = SyncLibrary.read(doc.getJSONObject("library"))
             val mapping = doc.getJSONObject("files")
             require(mapping.length() == library.resources.size)
@@ -183,7 +219,7 @@ private class CloudManifest(
                 item.key to name
             }
             require(files.values.toSet().size == files.size) { "云图库图片重复。" }
-            return CloudManifest(revision, library, files, doc.getJSONObject("receipts"))
+            return CloudManifest(revision, library, files, doc.getJSONObject("receipts"), generation)
         }
     }
 }

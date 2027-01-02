@@ -23,6 +23,9 @@
                 <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/progress"
                     android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
                     android:indeterminate="true" android:visibility="gone" />
+                <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/transferProgress"
+                    android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
+                    android:max="100" android:visibility="gone" />
                 <com.google.android.material.button.MaterialButton android:id="@+id/action"
                     android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
                     android:visibility="gone" />
@@ -37,5 +40,8 @@
         <com.google.android.material.button.MaterialButton android:id="@+id/disconnect"
             style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="10dp" android:text="断开连接" android:visibility="gone" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/clearCloud"
+            style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:textColor="@color/ui_danger" android:text="清空云端图库" android:visibility="gone" />
     </LinearLayout>
 </ScrollView>
