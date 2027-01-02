@@ -19,7 +19,9 @@ import com.suzu.test.resource.sync.CloudStaleException
 import com.suzu.test.resource.sync.massDeletion
 import com.suzu.test.resource.sync.CloudRecent
 import com.suzu.test.resource.sync.CloudResetException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.eclipse.jgit.api.Git
 import org.eclipse.jgit.lib.CommitBuilder
 import org.eclipse.jgit.lib.PersonIdent
@@ -33,6 +35,7 @@ import org.junit.runner.RunWith
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.util.concurrent.atomic.AtomicInteger
 
 @RunWith(AndroidJUnit4::class)
 class CloudSyncTest {
@@ -117,6 +120,9 @@ class CloudSyncTest {
             assertEquals(source.dao.getAllResourcesOrderedList().map { it.syncKey }, keys)
             assertEquals(listOf("云端"), view.library.resources.single { it.key == local.syncKey }.keywords)
             assertEquals("收藏", view.library.categories.single().name)
+            assertEquals(mapOf(local.syncKey to File(viewer.context.filesDir, "resources/${local.filename}")),
+                view.local(keys))
+            assertFalse(view.isGif(local.syncKey))
             assertFalse(File(viewer.context.cacheDir, "cloud-transfer").exists())
             val requested = keys - local.syncKey
             val batch = view.load(requested, 3)
@@ -129,6 +135,41 @@ class CloudSyncTest {
                 error("Matched local image should not require a download")
             }
             assertEquals(Color.RED, onlyLocal.load(listOf(local.syncKey), 128).values.single().getPixel(0, 0))
+            val bytes = File(viewer.context.filesDir, "resources/${local.filename}").readBytes()
+            val names = (0..7).associate { index ->
+                val data = bytes + index.toByte()
+                val suffix = if (index == 7) ".gif" else ".png"
+                index.toString() to com.suzu.test.resource.PackageIcons.sha256(data) + suffix
+            }
+            val active = AtomicInteger()
+            val full = CompletableDeferred<Unit>()
+            val visible = CompletableDeferred<Unit>()
+            val tiles = CloudGallery(viewer.context, viewer.db, view.library, names) { paths, write ->
+                val path = paths.single()
+                val index = names.entries.single { path.endsWith(it.value) }.key.toInt()
+                val count = active.incrementAndGet()
+                assertTrue(count <= 4)
+                if (count == 4) full.complete(Unit)
+                try {
+                    full.await()
+                    if (index == 0) visible.await()
+                    if (index == 7) throw IOException("missing image")
+                    val body = if (index == 6) bytes else bytes + index.toByte()
+                    write(path, body.inputStream())
+                } finally {
+                    active.decrementAndGet()
+                }
+            }
+            assertTrue(tiles.isGif("7"))
+            val shown = mutableListOf<String>()
+            withTimeout(5000) {
+                tiles.loadVisible(names.keys.toList(), 128) { key, _ ->
+                    shown.add(key)
+                    visible.complete(Unit)
+                }
+            }
+            assertTrue(shown.first() != "0")
+            assertEquals((0..5).map { it.toString() }.toSet(), shown.toSet())
             assertEquals(localRows, viewer.dao.getAllResourcesOrderedList())
             assertEquals(null, viewer.db.lanSyncStateDao().read("device"))
             assertTrue(viewer.context.cacheDir.list().orEmpty().isEmpty())

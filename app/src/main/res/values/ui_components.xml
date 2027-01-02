@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <item name="exchangePages" type="id" />
     <declare-styleable name="SuzuRevealBody">
         <attr name="suzuRevealMaxHeight" format="dimension" />
         <attr name="suzuRevealMaxScreenFraction" format="float" />

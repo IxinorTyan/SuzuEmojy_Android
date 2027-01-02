@@ -108,9 +108,15 @@ internal class CloudSync(private val context: Context, private val db: SuzuDatab
         if (session.optString("provider") == "s3") return withContext(Dispatchers.IO) {
             val store = CloudS3(session.getString("endpoint"), session.getString("region"), session.getString("bucket"),
                 session.getString("accessKey"), session.getString("secretKey"))
-            openGallery(readGallery(store), store::download)
+            openGallery(readGallery(store), download = store::download)
         }
-        return browseGit("https://github.com/${session.getString("owner")}/SuzuEmojy-Library.git", session.getString("access"))
+        val token = session.getString("access")
+        val github = GitHubGallery(session.getLong("repo"), token)
+        return withContext(Dispatchers.IO) {
+            val bytes = github.manifest()
+            if (bytes != null) openGallery(CloudManifest.read(bytes), download = github::download)
+            else browseGit(github.verifiedRemote(session.getString("owner")), token)
+        }
     }
 
     internal suspend fun browseGit(remote: String, token: String): CloudGallery = withContext(Dispatchers.IO) {
@@ -118,7 +124,7 @@ internal class CloudSync(private val context: Context, private val db: SuzuDatab
             withGit(remote, token) { git ->
                 val doc = readGallery(git)
                 val objects = git.snapshot()
-                openGallery(doc) { paths, write ->
+                openGallery(doc, batched = true) { paths, write ->
                     lock.withLock {
                         withGit(remote, token) { batch -> batch.download(objects, paths, write) }
                     }
@@ -130,8 +136,9 @@ internal class CloudSync(private val context: Context, private val db: SuzuDatab
     private fun readGallery(store: CloudStore): CloudManifest? =
         store.read()?.let(CloudManifest::read)?.also { store.checkTree(it.paths()) }
 
-    private fun openGallery(doc: CloudManifest?, download: GalleryDownload) =
-        CloudGallery(context, db, doc?.library ?: SyncLibrary(emptyList(), emptyList()), doc?.files.orEmpty(), download)
+    private fun openGallery(doc: CloudManifest?, batched: Boolean = false, download: GalleryDownload) =
+        CloudGallery(context, db, doc?.library ?: SyncLibrary(emptyList(), emptyList()), doc?.files.orEmpty(),
+            batched, download)
 
     suspend fun preview(session: JSONObject, item: CloudPending): Bitmap? = withContext(Dispatchers.IO) {
         item.localFile?.let { return@withContext localThumbnail(File(context.filesDir, "resources/$it"), 384) }

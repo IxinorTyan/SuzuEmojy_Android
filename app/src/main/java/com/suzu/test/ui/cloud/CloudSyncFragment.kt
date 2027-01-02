@@ -10,9 +10,10 @@ import android.os.Bundle
 import android.text.format.DateUtils
 import android.widget.LinearLayout
 import android.widget.Toast
-import androidx.activity.viewModels
+import android.view.View
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.app.AppCompatActivity
+import androidx.fragment.app.Fragment
+import androidx.lifecycle.ViewModelProvider
 import androidx.core.view.isVisible
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -28,6 +29,7 @@ import com.suzu.test.resource.sync.CloudAction
 import com.suzu.test.resource.sync.CloudPending
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
+import com.suzu.test.ui.exchange.pushExchangePage
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,27 +39,25 @@ import kotlinx.coroutines.withContext
 import java.io.File
 import java.net.URI
 
-class CloudSyncActivity : AppCompatActivity() {
+class CloudSyncFragment : Fragment(R.layout.activity_cloud_sync) {
     companion object {
         private val hours = intArrayOf(0, 2, 24)
         private val frequencies = arrayOf("仅手动", "每 2 小时", "每天一次")
     }
 
-    private val model: CloudSyncViewModel by viewModels()
+    private val model by lazy { ViewModelProvider(this)[CloudSyncViewModel::class.java] }
     private var confirmation: AlertDialog? = null
     private var preview: Job? = null
 
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        val binding = ActivityCloudSyncBinding.inflate(layoutInflater)
-        setContentView(binding.root)
-        binding.header.onBack { finish() }
+    override fun onViewCreated(view: View, savedInstanceState: Bundle?) {
+        val binding = ActivityCloudSyncBinding.bind(view)
+        binding.header.onBack { parentFragmentManager.popBackStack() }
         binding.create.setOnClickListener { open(GitHubLogin.CREATE) }
         binding.objectStorage.setOnClickListener { configureStorage() }
         binding.manage.setOnClickListener { manage() }
-        binding.browse.setOnClickListener { startActivity(Intent(this, CloudGalleryActivity::class.java)) }
+        binding.browse.setOnClickListener { pushExchangePage(CloudGalleryFragment()) }
         binding.schedule.setOnClickListener {
-            MaterialAlertDialogBuilder(this)
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle("同步频率")
                 .setSingleChoiceItems(frequencies, hours.indexOf(model.state.value.hours)) { dialog, which ->
                     dialog.dismiss()
@@ -77,8 +77,8 @@ class CloudSyncActivity : AppCompatActivity() {
                 else -> Unit
             }
         }
-        lifecycleScope.launch {
-            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+        viewLifecycleOwner.lifecycleScope.launch {
+            viewLifecycleOwner.repeatOnLifecycle(Lifecycle.State.RESUMED) {
                 model.state.collectLatest { state ->
                     binding.account.text = state.account.ifEmpty { "GitHub" }
                     binding.account.setCompoundDrawablesRelativeWithIntrinsicBounds(
@@ -93,7 +93,7 @@ class CloudSyncActivity : AppCompatActivity() {
                     binding.lastSync.isVisible = state.lastSync > 0 && state.step != CloudStep.BUSY
                     if (binding.lastSync.isVisible) {
                         val flags = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR
-                        binding.lastSync.text = "上次同步：" + DateUtils.formatDateTime(this@CloudSyncActivity, state.lastSync, flags)
+                        binding.lastSync.text = "上次同步：" + DateUtils.formatDateTime(requireContext(), state.lastSync, flags)
                     }
                     binding.schedule.isVisible = state.step == CloudStep.SYNC && state.lastSync > 0
                     if (binding.schedule.isVisible) binding.frequency.text = frequencies[hours.indexOf(state.hours)]
@@ -113,7 +113,7 @@ class CloudSyncActivity : AppCompatActivity() {
                     val change = state.recent?.takeIf { state.step == CloudStep.SYNC }
                     binding.recent.isVisible = change != null
                     if (change != null) {
-                        binding.recentTime.text = DateUtils.formatDateTime(this@CloudSyncActivity, change.time,
+                        binding.recentTime.text = DateUtils.formatDateTime(requireContext(), change.time,
                             DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME)
                         binding.uploaded.text = "上传 ${change.uploaded} 张"
                         binding.downloaded.text = "下载 ${change.downloaded} 张"
@@ -133,14 +133,16 @@ class CloudSyncActivity : AppCompatActivity() {
         super.onPause()
     }
 
-    override fun onDestroy() {
+    override fun onDestroyView() {
         confirmation?.dismiss()
-        super.onDestroy()
+        confirmation = null
+        preview = null
+        super.onDestroyView()
     }
 
     private fun confirm(state: CloudState) {
         if (confirmation?.isShowing == true) return
-        val dialog = MaterialAlertDialogBuilder(this)
+        val dialog = MaterialAlertDialogBuilder(requireContext())
             .setNegativeButton("取消") { _, _ -> model.cancelConfirmation() }
             .setOnCancelListener { model.cancelConfirmation() }
         val review = state.review
@@ -176,7 +178,7 @@ class CloudSyncActivity : AppCompatActivity() {
         binding.conflictImage.setImageDrawable(null)
         binding.conflictProgress.isVisible = true
         preview?.cancel()
-        preview = lifecycleScope.launch {
+        preview = viewLifecycleOwner.lifecycleScope.launch {
             val image = try {
                 model.preview(item)
             } catch (e: CancellationException) {
@@ -191,8 +193,9 @@ class CloudSyncActivity : AppCompatActivity() {
     }
 
     private suspend fun showSamples(strip: LinearLayout, names: List<String>) {
+        val dir = requireContext().filesDir
         val files = withContext(Dispatchers.IO) {
-            names.map { File(filesDir, "resources/$it") }.filter { it.isFile }
+            names.map { File(dir, "resources/$it") }.filter { it.isFile }
         }
         val size = (32 * resources.displayMetrics.density).toInt()
         for (file in files) {
@@ -209,7 +212,7 @@ class CloudSyncActivity : AppCompatActivity() {
     private fun manage() {
         val state = model.state.value
         val actions = mutableListOf(SuzuAction("disconnect", "断开连接", R.drawable.ic_close_24) {
-            MaterialAlertDialogBuilder(this)
+            MaterialAlertDialogBuilder(requireContext())
                 .setTitle("断开连接？")
                 .setNegativeButton("取消", null)
                 .setPositiveButton("断开连接") { _, _ -> model.disconnect() }
@@ -217,7 +220,7 @@ class CloudSyncActivity : AppCompatActivity() {
         })
         if (state.step == CloudStep.SYNC) {
             actions.add(SuzuAction("clear", "清空云端图库", R.drawable.ic_batch_delete, destructive = true) {
-                MaterialAlertDialogBuilder(this)
+                MaterialAlertDialogBuilder(requireContext())
                     .setTitle("清空云端图库？")
                     .setMessage("将清空 ${state.account} 中的云端图库。本机图片会保留，清空操作无法撤销。")
                     .setNegativeButton("取消", null)
@@ -225,12 +228,12 @@ class CloudSyncActivity : AppCompatActivity() {
                     .show()
             })
         }
-        SuzuActionMenu.show(this, "管理", actions)
+        SuzuActionMenu.show(requireContext(), "管理", actions)
     }
 
     private fun configureStorage() {
         val form = DialogObjectStorageBinding.inflate(layoutInflater)
-        val dialog = MaterialAlertDialogBuilder(this).setTitle("S3 兼容存储").setView(form.root)
+        val dialog = MaterialAlertDialogBuilder(requireContext()).setTitle("S3 兼容存储").setView(form.root)
             .setNegativeButton("取消", null).setPositiveButton("保存", null).show()
         dialog.getButton(DialogInterface.BUTTON_POSITIVE).setOnClickListener {
             val raw = form.endpoint.text.toString().trim()
@@ -273,7 +276,7 @@ class CloudSyncActivity : AppCompatActivity() {
 
     private fun openCode(state: CloudState) {
         model.openedCode = state.code
-        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("GitHub", state.code))
+        requireContext().getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("GitHub", state.code))
         open(state.url)
     }
 
@@ -281,7 +284,7 @@ class CloudSyncActivity : AppCompatActivity() {
         startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url)))
         true
     } catch (_: ActivityNotFoundException) {
-        Toast.makeText(this, "找不到可用的浏览器。", Toast.LENGTH_SHORT).show()
+        Toast.makeText(requireContext(), "找不到可用的浏览器。", Toast.LENGTH_SHORT).show()
         false
     }
 }

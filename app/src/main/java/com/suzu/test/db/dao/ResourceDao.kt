@@ -40,6 +40,9 @@ interface ResourceDao {
     @Query("SELECT * FROM resources WHERE sync_key = :syncKey")
     suspend fun getBySyncKey(syncKey: String): ResourceEntity?
 
+    @Query("SELECT * FROM resources WHERE sync_key IN (:keys)")
+    suspend fun getBySyncKeys(keys: List<String>): List<ResourceEntity>
+
     @Query("SELECT * FROM resources WHERE pixel_md5 = :pixelMd5")
     suspend fun getByPixelMd5(pixelMd5: String): ResourceEntity?
 

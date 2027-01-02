@@ -5,10 +5,12 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import com.suzu.test.db.SuzuDatabase
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileDescriptor
@@ -22,69 +24,81 @@ internal typealias GalleryDownload = suspend (Collection<String>, suspend (Strin
 /** One read-only cloud snapshot. Only visible keys touch local rows or image bytes. */
 internal class CloudGallery(
     private val context: Context, db: SuzuDatabase, val library: SyncLibrary,
-    private val files: Map<String, String>, private val download: GalleryDownload
+    private val files: Map<String, String>, private val batched: Boolean = false, private val download: GalleryDownload
 ) {
     private val dao = db.resourceDao()
-    private val loading = Mutex()
+    private val slots = Semaphore(4)
+
+    fun isGif(key: String) = files[key]?.endsWith(".gif") == true
+
+    /** The existing gallery loader handles local decoding, memory caching and GIF labels. */
+    suspend fun local(keys: List<String>): Map<String, File> = withContext(Dispatchers.IO) {
+        val matches = mutableMapOf<String, File>()
+        for (batch in keys.filter(files::containsKey).chunked(500)) {
+            for (row in dao.getBySyncKeys(batch)) {
+                val file = File(context.filesDir, "resources/${row.filename}")
+                if (row.byteSize > 0 && file.length() == row.byteSize && file.canRead())
+                    matches[row.syncKey] = file
+            }
+        }
+        matches
+    }
 
     suspend fun load(keys: List<String>, size: Int): Map<String, Bitmap> = withContext(Dispatchers.IO) {
-        loading.withLock {
-            val bitmaps = mutableMapOf<String, Bitmap>()
-            val missing = linkedMapOf<String, String>()
-            for (key in keys.distinct()) {
-                currentCoroutineContext().ensureActive()
-                val name = files[key] ?: continue
-                val local = dao.getBySyncKey(key)?.let { row ->
-                    val file = File(context.filesDir, "resources/${row.filename}")
-                    localThumbnail(file, size, name.substringBefore('.'))
-                }
-                if (local != null) bitmaps[key] = local else missing[imagePath(name)] = key
-            }
-            for (paths in missing.keys.chunked(12)) {
-                currentCoroutineContext().ensureActive()
-                download(paths) { path, input ->
-                    val key = missing.getValue(path)
-                    val hash = files.getValue(key).substringBefore('.')
-                    readThumbnail(input, hash, size)?.let { bitmaps[key] = it }
-                }
-            }
-            bitmaps
-        }
+        val bitmaps = mutableMapOf<String, Bitmap>()
+        for ((key, file) in local(keys)) localThumbnail(file, size)?.let { bitmaps[key] = it }
+        loadVisible(keys - bitmaps.keys, size) { key, bitmap -> bitmaps[key] = bitmap }
+        bitmaps
     }
+
+    /** Publish each completed tile independently. Only the Git fallback needs a pack per batch. */
+    suspend fun loadVisible(keys: List<String>, size: Int, show: suspend (String, Bitmap) -> Unit) =
+        withContext(Dispatchers.IO) {
+            val missing = keys.distinct().filter(files::containsKey).associateBy { imagePath(files.getValue(it)) }
+            suspend fun fetch(paths: Collection<String>) {
+                try {
+                    download(paths) { path, input ->
+                        val key = missing.getValue(path)
+                        val hash = files.getValue(key).substringBefore('.')
+                        readThumbnail(input, hash, size)?.let { bitmap ->
+                            withContext(Dispatchers.Main.immediate) { show(key, bitmap) }
+                        }
+                    }
+                } catch (_: IOException) {
+                    // The UI offers retry for the keys not delivered.
+                    currentCoroutineContext().ensureActive()
+                }
+            }
+            if (batched) {
+                for (paths in missing.keys.chunked(12)) fetch(paths)
+            } else coroutineScope {
+                for (path in missing.keys) launch { slots.withPermit { fetch(listOf(path)) } }
+            }
+        }
 
     private suspend fun readThumbnail(input: InputStream, hash: String, size: Int): Bitmap? {
         // Unlink immediately: the seekable descriptor survives both decode passes, never the process.
         val tmp = File.createTempFile("gallery-", null, context.cacheDir)
         return RandomAccessFile(tmp, "rw").use { file ->
             check(tmp.delete())
-            if (input.sha256(file) != hash) return null
+            val digest = MessageDigest.getInstance("SHA-256")
+            val buffer = ByteArray(65536)
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val n = input.read(buffer)
+                if (n < 0) break
+                file.write(buffer, 0, n)
+                digest.update(buffer, 0, n)
+            }
+            if (digest.digest().cloudHex() != hash) return null
             file.seek(0)
             thumbnail(file.fd, size)
         }
     }
 }
 
-private suspend fun InputStream.sha256(copy: RandomAccessFile? = null): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    val buffer = ByteArray(65536)
-    while (true) {
-        currentCoroutineContext().ensureActive()
-        val n = read(buffer)
-        if (n < 0) break
-        copy?.write(buffer, 0, n)
-        digest.update(buffer, 0, n)
-    }
-    return digest.digest().cloudHex()
-}
-
-internal suspend fun localThumbnail(file: File, size: Int, expected: String? = null): Bitmap? = try {
-    file.inputStream().use { input ->
-        if (expected != null) {
-            if (input.sha256() != expected) return@use null
-            input.channel.position(0)
-        }
-        thumbnail(input.fd, size)
-    }
+internal fun localThumbnail(file: File, size: Int): Bitmap? = try {
+    file.inputStream().use { thumbnail(it.fd, size) }
 } catch (_: IOException) { null }
 
 private fun thumbnail(fd: FileDescriptor, size: Int): Bitmap? {

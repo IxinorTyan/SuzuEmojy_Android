@@ -272,9 +272,9 @@ internal class CloudSession private constructor(private val app: Application) {
             withContext(Dispatchers.IO) {
                 val session = saved ?: throw IOException("请先连接云端图库。")
                 if (session.optString("provider") != "s3") {
-                    // resume verifies an existing repository ID; creation is only possible without one.
-                    if (!session.has("repo")) throw IOException("请先连接私有图库。")
-                    GitHubLogin.resume(session, vault)
+                    if (session.optLong("repo") <= 0) throw IOException("请先连接私有图库。")
+                    if (session.getLong("expires") <= System.currentTimeMillis() / 1000 + 60)
+                        GitHubLogin.resume(session, vault)
                 }
                 readAccess(session)
             }

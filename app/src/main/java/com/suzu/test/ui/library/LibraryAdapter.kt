@@ -14,6 +14,16 @@ import java.io.File
 
 import com.suzu.test.R
 
+internal fun ItemLibraryGridBinding.loadThumbnail(file: File) {
+    Glide.with(root.context)
+        .asBitmap()
+        .load(file)
+        .override(250, 250)
+        .centerCrop()
+        .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
+        .into(ivThumbnail)
+}
+
 class LibraryAdapter(
     private val resourcesDir: File,
     private val onItemClick: (ResourceEntity) -> Unit = {},
@@ -68,13 +78,7 @@ class LibraryAdapter(
 
         fun bind(item: ResourceEntity) {
             val file = File(resourcesDir, item.filename)
-            Glide.with(itemView.context)
-                .asBitmap()
-                .load(file)
-                .override(250, 250)
-                .centerCrop()
-                .diskCacheStrategy(DiskCacheStrategy.RESOURCE)
-                .into(binding.ivThumbnail)
+            binding.loadThumbnail(file)
 
             val isGif = item.format.equals("gif", ignoreCase = true)
             binding.tvBadge.visibility = if (isGif || showDimensions) View.VISIBLE else View.GONE

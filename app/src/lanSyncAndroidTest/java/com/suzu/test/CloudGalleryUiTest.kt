@@ -1,6 +1,7 @@
 package com.suzu.test
 
 import android.graphics.Bitmap
+import android.view.View
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.suzu.test.databinding.ActivityCloudGalleryBinding
@@ -8,6 +9,7 @@ import com.suzu.test.resource.sync.SyncCategory
 import com.suzu.test.resource.sync.SyncLibrary
 import com.suzu.test.resource.sync.SyncResource
 import com.suzu.test.ui.cloud.CloudGalleryGrid
+import com.suzu.test.ui.cloud.CloudGalleryModel
 import com.suzu.test.ui.exchange.ExchangeActivity
 import kotlinx.coroutines.delay
 import org.junit.Assert.*
@@ -31,21 +33,27 @@ class CloudGalleryUiTest {
             screen.onActivity {
                 ui = ActivityCloudGalleryBinding.inflate(it.layoutInflater)
                 it.setContentView(ui.root)
-                CloudGalleryGrid(it, ui, library) { keys, size ->
-                    assertFalse("Overlapping batches", running)
-                    running = true
-                    try {
-                        delay(10)
-                        if (failFirst) {
-                            failFirst = false
-                            throw java.io.IOException()
+                val grid = CloudGalleryGrid(it, ui, library, CloudGalleryModel(),
+                    isGif = { key -> key == "image0" }, local = { emptyMap() },
+                    loadVisible = { keys, _, show ->
+                        assertFalse("Overlapping batches", running)
+                        running = true
+                        try {
+                            delay(10)
+                            if (failFirst) {
+                                failFirst = false
+                                throw java.io.IOException()
+                            }
+                            requests.add(keys)
+                            for (key in keys) show(key, sample)
+                        } finally {
+                            running = false
                         }
-                        if (size > 384) large.addAll(keys) else requests.add(keys)
-                        keys.associateWith { sample }
-                    } finally {
-                        running = false
-                    }
+                    }) { keys, _ ->
+                    large.addAll(keys)
+                    keys.associateWith { sample }
                 }
+                it.onBackPressedDispatcher.addCallback(it, grid.detailBack)
             }
             fun await(label: String, done: () -> Boolean) {
                 for (i in 1..150) {
@@ -60,9 +68,10 @@ class CloudGalleryUiTest {
             screen.onActivity { ui.retry.performClick() }
             await("Grid did not load") { requests.isNotEmpty() && !ui.progress.isShown }
             screen.onActivity {
-                assertTrue(requests.all { it.size in 1..12 })
                 assertTrue(requests.flatten().size < 100)
                 assertEquals("image0", requests.first().first())
+                assertTrue(ui.grid.findViewHolderForAdapterPosition(0)!!.itemView.findViewById<View>(R.id.tvBadge).isShown)
+                assertFalse(ui.grid.findViewHolderForAdapterPosition(1)!!.itemView.findViewById<View>(R.id.tvBadge).isShown)
                 ui.grid.scrollToPosition(499)
             }
             await("Last row did not load") { "image499" in requests.flatten() }
@@ -78,7 +87,15 @@ class CloudGalleryUiTest {
                 ui.grid.findViewHolderForAdapterPosition(0)!!.itemView.performClick()
             }
             await("No detail request") { large.isNotEmpty() }
-            screen.onActivity { assertEquals(listOf("image497"), large) }
+            screen.onActivity {
+                assertEquals(listOf("image497"), large)
+                assertTrue(ui.detail.isShown)
+                assertTrue(ui.metadata.text.contains("tag497"))
+                it.onBackPressedDispatcher.onBackPressed()
+                assertFalse(ui.detail.isShown)
+                assertEquals(2, ui.tabs.selectedTabPosition)
+                assertEquals("cat TAG497", ui.search.text.toString())
+            }
         }
     }
 }

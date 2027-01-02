@@ -12,7 +12,6 @@ import com.suzu.test.resource.sync.CloudPending
 import com.suzu.test.ui.cloud.CloudCredentials
 import com.suzu.test.ui.cloud.CloudSession
 import com.suzu.test.ui.cloud.CloudStep
-import com.suzu.test.ui.cloud.CloudSyncActivity
 import com.suzu.test.ui.cloud.CloudSyncJobService
 import com.suzu.test.ui.exchange.ExchangeActivity
 import kotlinx.coroutines.flow.first
@@ -55,7 +54,11 @@ class CloudReviewUiTest {
                     assertEquals("待处理 2 张", detail.text.toString())
                 }
             }
-            ActivityScenario.launch(CloudSyncActivity::class.java).use { cloud ->
+            ActivityScenario.launch(ExchangeActivity::class.java).use { cloud ->
+                cloud.onActivity {
+                    it.findViewById<View>(R.id.cloudSync).performClick()
+                    it.supportFragmentManager.executePendingTransactions()
+                }
                 fun awaitPreview() {
                     for (i in 1..100) {
                         var ready = false
@@ -81,6 +84,9 @@ class CloudReviewUiTest {
                     assertTrue(it.findViewById<TextView>(R.id.conflictDetails).text.contains("困"))
                     assertTrue(it.findViewById<View>(R.id.action).isEnabled)
                     assertEquals(listOf(first, second), session.state.value.conflicts)
+                    it.onBackPressedDispatcher.onBackPressed()
+                    it.supportFragmentManager.executePendingTransactions()
+                    assertTrue(it.findViewById<View>(R.id.cloudSync).isShown)
                 }
             }
         } finally {
