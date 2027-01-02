@@ -237,7 +237,10 @@ internal class CloudS3(
         }
         progress("正在更新云图库…", 0, 0)
         currentCoroutineContext().ensureActive()
-        request("PUT", MANIFEST, etag ?: "*", manifest) { requireSuccess(it.responseCode) }
+        request("PUT", MANIFEST, etag ?: "*", manifest) {
+            if (it.responseCode == 412) throw CloudStaleException()
+            requireSuccess(it.responseCode)
+        }
     }
 
     private companion object {

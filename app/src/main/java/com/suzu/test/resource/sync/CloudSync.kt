@@ -1,11 +1,14 @@
 package com.suzu.test.resource.sync
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.resource.PackageIcons
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -51,41 +54,98 @@ internal interface CloudStore {
 internal class CloudSync(private val context: Context, db: SuzuDatabase,
                          private val action: CloudAction = CloudAction.SYNC,
                          private val confirmedGeneration: String? = null,
+                         private val resolve: CloudPending? = null,
+                         private val keep: Boolean = false,
+                         private val approval: String? = null,
                          private val progress: (String, Int, Int) -> Unit = { _, _, _ -> }) {
     private val gallery = AndroidSyncLibrary(context, db)
     var skipped = 0
         private set
     var recent: CloudRecent? = null
         private set
+    var pending: List<CloudPending> = emptyList()
+        private set
 
     suspend fun sync(owner: String, repoId: Long, token: String): Int =
         run("https://github.com/$owner/SuzuEmojy-Library.git", repoId, token)
 
     suspend fun syncS3(endpoint: String, region: String, bucket: String, accessKey: String, secretKey: String): Int =
-        withContext(Dispatchers.IO) {
-            lock.withLock {
-                val store = CloudS3(endpoint, region, bucket, accessKey, secretKey, progress)
-                round(store, store.identity)
-            }
+        attempt {
+            val store = CloudS3(endpoint, region, bucket, accessKey, secretKey, progress)
+            round(store, store.identity)
         }
 
-    internal suspend fun run(remote: String, repoId: Long, token: String): Int = withContext(Dispatchers.IO) {
+    internal suspend fun run(remote: String, repoId: Long, token: String): Int = attempt {
+        withGit(remote, token) { round(it, "github:$repoId") }
+    }
+
+    private suspend fun attempt(block: suspend () -> Int): Int = withContext(Dispatchers.IO) {
         lock.withLock {
-            val scratch = File(context.cacheDir, "cloud-transfer")
-            val previousHome = System.getProperty("user.home")
-            if (scratch.exists()) check(scratch.deleteRecursively())
             try {
-                System.setProperty("user.home", scratch.path)
-                CloudGit(scratch, remote, token, progress).use { round(it, "github:$repoId") }
-            } finally {
-                if (previousHome != null) System.setProperty("user.home", previousHome) else System.clearProperty("user.home")
-                if (scratch.exists()) check(scratch.deleteRecursively())
+                block()
+            } catch (e: CloudStaleException) {
+                if (action != CloudAction.SYNC && action != CloudAction.AUTOMATIC) throw e
+                progress("其他设备已更新，正在重新同步…", 0, 0)
+                delay(kotlin.random.Random.nextLong(150, 500))
+                block()
             }
         }
     }
 
+    private suspend fun <T> withGit(remote: String, token: String, block: suspend (CloudGit) -> T): T {
+        val scratch = File(context.cacheDir, "cloud-transfer")
+        val previousHome = System.getProperty("user.home")
+        if (scratch.exists()) check(scratch.deleteRecursively())
+        try {
+            System.setProperty("user.home", scratch.path)
+            return CloudGit(scratch, remote, token, progress).use { block(it) }
+        } finally {
+            if (previousHome != null) System.setProperty("user.home", previousHome) else System.clearProperty("user.home")
+            if (scratch.exists()) check(scratch.deleteRecursively())
+        }
+    }
+
+    suspend fun preview(session: JSONObject, item: CloudPending): Bitmap? = withContext(Dispatchers.IO) {
+        item.localFile?.let { return@withContext thumbnail(File(context.filesDir, "resources/$it")) }
+        lock.withLock {
+            if (session.optString("provider") == "s3") {
+                preview(CloudS3(session.getString("endpoint"), session.getString("region"), session.getString("bucket"),
+                    session.getString("accessKey"), session.getString("secretKey")), item)
+            } else withGit("https://github.com/${session.getString("owner")}/SuzuEmojy-Library.git", session.getString("access")) {
+                preview(it, item)
+            }
+        }
+    }
+
+    private suspend fun preview(store: CloudStore, item: CloudPending): Bitmap? {
+        val manifest = store.read()?.let(CloudManifest::read) ?: return null
+        val name = manifest.files[item.key] ?: return null
+        store.checkTree(manifest.paths())
+        val file = File(context.cacheDir, "cloud-preview")
+        try {
+            store.download(listOf(imagePath(name))) { _, stream ->
+                val hash = MessageDigest.getInstance("SHA-256")
+                file.outputStream().use { java.security.DigestInputStream(stream, hash).copyTo(it) }
+                if (hash.digest().cloudHex() != name.substringBefore('.')) throw IOException("云端图片校验失败。")
+            }
+            return thumbnail(file)
+        } finally {
+            file.delete()
+        }
+    }
+
+    private fun thumbnail(file: File): Bitmap? {
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
+        BitmapFactory.decodeFile(file.path, options)
+        val size = maxOf(options.outWidth, options.outHeight)
+        while (size / options.inSampleSize > 384) options.inSampleSize *= 2
+        options.inJustDecodeBounds = false
+        return BitmapFactory.decodeFile(file.path, options)
+    }
+
     private suspend fun round(store: CloudStore, identity: String): Int {
         recent = null
+        pending = emptyList()
         val empty = SyncLibrary(emptyList(), emptyList())
         if (action == CloudAction.CLEAR) {
             progress("正在清空云端图库…", 0, 0)
@@ -108,30 +168,60 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
             throw CloudResetException(old.generation)
         if (action == CloudAction.AUTOMATIC && before.revision == null)
             throw IOException("请先手动同步一次。")
-        val held = before.skipped
-        skipped = held.size
+        skipped = before.skipped.size
         val common = gallery.common(before)
         if (old == null && before.revision != null) throw IOException("原云图库已不可用，已暂停同步。")
         if (old != null) store.checkTree(old.paths())
         val remote = old?.library ?: empty
-        val pending = if (journal.baseFile.exists() || File(journal.baseFile.path + ".bak").exists())
+        val outstanding = if (journal.baseFile.exists() || File(journal.baseFile.path + ".bak").exists())
             JSONObject(journal.readFully().decodeToString()) else null
         // A previous publication may have succeeded even if we never received the response.
-        val recovered = pending?.takeIf { it.getString("base") == before.revision.orEmpty() }?.let {
+        val recovered = outstanding?.takeIf { it.getString("base") == before.revision.orEmpty() }?.let {
             if (old?.receipts?.optString(device) == it.getString("revision")) it else it.optJSONObject("confirmed")
         }
-        val baseline = recovered?.let { SyncLibrary.read(it.getJSONObject("target")) } ?: common.library
-        val restored = recovered?.let {
-            merge(SyncLibrary.read(it.getJSONObject("before")), baseline!!, before.library, held)
+        var baseline = common.library
+        var local = before.library
+        var restored: SyncPlan? = null
+        if (recovered != null) {
+            val prior = SyncLibrary.read(recovered.getJSONObject("before"))
+            val accepted = SyncLibrary.read(recovered.getJSONObject("target"))
+            // A deferred row is evidence of the previous edit, not content to download on restart.
+            val deferred = before.skipped.toMutableSet()
+            recovered.optJSONArray("held")?.let { list -> repeat(list.length()) { deferred.add(list.getString(it)) } }
+            val interrupted = conflicts(peer, prior, accepted, local, before, deferred).mapTo(hashSetOf()) { it.key }
+            deferred.addAll(interrupted)
+            restored = SyncMerge.reconcile(prior, accepted, local, newId(), deferred).other
+            local = restored.nextBaseline(local)
+            baseline = restored.copy(target = accepted.without(interrupted), held = interrupted).nextBaseline(prior)
         }
-        val merged = merge(baseline, remote, restored?.target ?: before.library, held, common.held)
+        val conflicts = conflicts(peer, baseline, remote, local, before)
+        var mergeBase = baseline
+        var mergeRemote = remote
+        if (resolve != null) {
+            if (resolve !in conflicts || action != CloudAction.SYNC) throw CloudSelectionException()
+            val key = setOf(resolve.key)
+            if (keep) mergeBase = baseline?.without(key)
+            else {
+                mergeRemote = remote.without(key)
+                local = local.without(key)
+            }
+        }
+        val waiting = conflicts.filterNot { it == resolve }
+        val held = waiting.mapTo(before.skipped.toMutableSet()) { it.key }
+        val localHeld = waiting.count { it.localFile != null }
+        val merged = SyncMerge.reconcile(mergeBase, mergeRemote, local, newId(), held, common.held,
+            incomplete = keep && resolve != null).other
         val target = merged.target
         // Keep the remote versions of unreadable local images out of the local apply plan.
         val published = merged.nextBaseline(remote)
+        val removals = CloudRemovals(remote, published, before, merged, old?.revision,
+            approval.takeIf { action == CloudAction.SYNC })
         val changed = old == null || published != remote
-        if (!changed && old!!.revision == before.revision && target == before.library) {
+        if (!changed && old!!.revision == before.revision && target == before.library.without(held) &&
+            common.held == held) {
             journal.delete()
-            return target.resources.size
+            pending = waiting
+            return target.resources.size + localHeld
         }
         val uploads = mutableMapOf<String, File>()
         val files = published.resources.withIndex().associate { (index, item) ->
@@ -176,6 +266,7 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
             skipped += prepared.rejected.size
             if (changed) {
                 val entry = JSONObject().put("base", before.revision.orEmpty()).put("revision", next.revision)
+                    .put("held", JSONArray(approved.held))
                     .put("before", before.library.json()).put("target", approved.nextBaseline(baseline).json())
                 // Preserve the last confirmed checkpoint if this follow-up push fails.
                 if (recovered != null) {
@@ -193,27 +284,22 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
                 store.publish(next.revision, next.encode(old?.revision), next.paths(), uploads)
             }
             progress("正在更新本机图库…", 0, 0)
-            gallery.apply(before, approved, prepared, common)
+            val checkpoint = if (recovered == null) common else
+                SyncHistory.Checkpoint(common.history, common.revision, baseline, common.held)
+            gallery.apply(before, approved, prepared, checkpoint)
             journal.delete()
+            pending = waiting
             val added = files.keys.filterNot { old?.files?.containsKey(it) == true }
             val received = prepared.resources.values
-            val removedCloud = remote.resources.size + added.size - published.resources.size
-            val removedLocal = before.library.resources.size + received.size - approved.target.resources.size
+            val removedCloud = removals.cloudCount
+            val removedLocal = removals.localCount
             if (added.isNotEmpty() || received.isNotEmpty() || removedCloud != 0 || removedLocal != 0) {
                 recent = CloudRecent(System.currentTimeMillis(), added.size, received.size, removedCloud, removedLocal,
                     added.take(4).map { before.rows.resources.getValue(it).filename },
                     received.take(4).map { it.filename })
             }
-            approved.target.resources.size
+            approved.target.resources.size + localHeld
         }
-    }
-
-    private fun merge(base: SyncLibrary?, remote: SyncLibrary, local: SyncLibrary, held: Set<String>,
-                      previouslyHeld: Set<String> = emptySet()): SyncPlan {
-        val result = SyncMerge.reconcile(base, remote, local, newId(), held, previouslyHeld)
-        if (result.conflicts.any { it.kind == SyncMerge.Kind.RESOURCE_DELETE_EDIT })
-            throw IOException("同一张图片在一端被删除、另一端被修改，已暂停同步。")
-        return result.other
     }
 
     private companion object {

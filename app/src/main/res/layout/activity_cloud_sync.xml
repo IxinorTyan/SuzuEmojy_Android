@@ -47,6 +47,54 @@
         <com.google.android.material.button.MaterialButton android:id="@+id/objectStorage"
             style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="10dp" android:text="S3 兼容存储（高级）" android:visibility="gone" />
+        <com.google.android.material.card.MaterialCardView android:id="@+id/conflict"
+            style="@style/Widget.Suzu.Card" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:paddingHorizontal="16dp" android:paddingVertical="10dp" android:orientation="vertical">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="center_vertical" android:orientation="horizontal">
+                    <TextView android:id="@+id/conflictTitle" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Suzu.Section" />
+                    <androidx.appcompat.widget.AppCompatImageButton android:id="@+id/previousConflict"
+                        style="@style/Widget.Suzu.IconAction" android:layout_width="48dp" android:layout_height="48dp"
+                        android:contentDescription="上一张" android:rotation="180" app:srcCompat="@drawable/ic_about_chevron_right" />
+                    <androidx.appcompat.widget.AppCompatImageButton android:id="@+id/nextConflict"
+                        style="@style/Widget.Suzu.IconAction" android:layout_width="48dp" android:layout_height="48dp"
+                        android:contentDescription="下一张" app:srcCompat="@drawable/ic_about_chevron_right" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:gravity="center_vertical" android:layout_marginTop="6dp" android:orientation="horizontal">
+                    <FrameLayout android:layout_width="96dp" android:layout_height="96dp"
+                        android:layout_marginEnd="12dp" android:background="@drawable/bg_ui_thumbnail" android:clipToOutline="true">
+                        <ImageView android:id="@+id/conflictImage" android:layout_width="match_parent"
+                            android:layout_height="match_parent" android:scaleType="fitCenter" android:contentDescription="待处理表情" />
+                        <ProgressBar android:id="@+id/conflictProgress" android:layout_width="24dp"
+                            android:layout_height="24dp" android:layout_gravity="center" />
+                        <com.google.android.material.button.MaterialButton android:id="@+id/retryPreview"
+                            style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent"
+                            android:layout_height="wrap_content" android:layout_gravity="center" android:visibility="gone" android:text="重试预览" />
+                    </FrameLayout>
+                    <LinearLayout android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:orientation="vertical">
+                        <TextView android:id="@+id/conflictReason" android:layout_width="match_parent"
+                            android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+                        <TextView android:id="@+id/conflictDetails" android:layout_width="match_parent"
+                            android:layout_height="wrap_content" android:layout_marginTop="4dp"
+                            android:textAppearance="@style/TextAppearance.Suzu.Secondary" />
+                    </LinearLayout>
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp" android:orientation="horizontal">
+                    <com.google.android.material.button.MaterialButton android:id="@+id/keepConflict"
+                        android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp" android:text="保留" />
+                    <com.google.android.material.button.MaterialButton android:id="@+id/deleteConflict"
+                        style="@style/Widget.Suzu.OutlinedButton" android:layout_width="0dp" android:layout_weight="1"
+                        android:layout_height="wrap_content" android:textColor="@color/ui_danger" android:text="删除" />
+                </LinearLayout>
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
         <com.google.android.material.card.MaterialCardView android:id="@+id/recent"
             style="@style/Widget.Suzu.Card" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="12dp" android:visibility="gone">

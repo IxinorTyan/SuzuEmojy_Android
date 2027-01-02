@@ -25,9 +25,12 @@ import com.suzu.test.databinding.ActivityCloudSyncBinding
 import com.suzu.test.databinding.DialogObjectStorageBinding
 import com.suzu.test.databinding.ItemHomeRecentThumbBinding
 import com.suzu.test.resource.sync.CloudAction
+import com.suzu.test.resource.sync.CloudPending
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -36,13 +39,13 @@ import java.net.URI
 
 class CloudSyncActivity : AppCompatActivity() {
     companion object {
-        const val EXTRA_QUICK_SYNC = "quickSync"
         private val hours = intArrayOf(0, 2, 24)
         private val frequencies = arrayOf("仅手动", "每 2 小时", "每天一次")
     }
 
     private val model: CloudSyncViewModel by viewModels()
-    private var reconnect: AlertDialog? = null
+    private var confirmation: AlertDialog? = null
+    private var preview: Job? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -51,7 +54,6 @@ class CloudSyncActivity : AppCompatActivity() {
         binding.header.onBack { finish() }
         binding.create.setOnClickListener { open(GitHubLogin.CREATE) }
         binding.objectStorage.setOnClickListener { configureStorage() }
-        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_QUICK_SYNC, false)) model.quickSync()
         binding.manage.setOnClickListener { manage() }
         binding.schedule.setOnClickListener {
             MaterialAlertDialogBuilder(this)
@@ -101,15 +103,11 @@ class CloudSyncActivity : AppCompatActivity() {
                     binding.manage.isVisible = state.step != CloudStep.BUSY && state.step != CloudStep.CODE &&
                         (state.step != CloudStep.LOGIN || state.account.isNotEmpty())
                     if (state.step == CloudStep.CODE && model.openedCode != state.code) openCode(state)
-                    if (state.step == CloudStep.RECONNECT && reconnect?.isShowing != true) {
-                        reconnect = MaterialAlertDialogBuilder(this@CloudSyncActivity)
-                            .setTitle("重新同步图库？")
-                            .setMessage("云端图库已被清空。继续同步会将本机图片重新上传到 ${state.account}。")
-                            .setNegativeButton("取消") { _, _ -> model.cancelReconnect() }
-                            .setOnCancelListener { model.cancelReconnect() }
-                            .setPositiveButton("重新同步") { _, _ -> model.sync(CloudAction.RECONNECT, state.generation) }
-                            .show()
-                    }
+                    if (state.step == CloudStep.RECONNECT || state.step == CloudStep.REVIEW) confirm(state)
+                    preview?.cancel()
+                    binding.conflict.isVisible = state.step == CloudStep.SYNC && state.conflicts.isNotEmpty()
+                    if (binding.conflict.isVisible) showConflict(binding, state.conflicts, model.conflictIndex)
+                    else binding.conflictImage.setImageDrawable(null)
                     val change = state.recent?.takeIf { state.step == CloudStep.SYNC }
                     binding.recent.isVisible = change != null
                     if (change != null) {
@@ -128,9 +126,66 @@ class CloudSyncActivity : AppCompatActivity() {
         }
     }
 
+    override fun onPause() {
+        preview?.cancel()
+        super.onPause()
+    }
+
     override fun onDestroy() {
-        reconnect?.dismiss()
+        confirmation?.dismiss()
         super.onDestroy()
+    }
+
+    private fun confirm(state: CloudState) {
+        if (confirmation?.isShowing == true) return
+        val dialog = MaterialAlertDialogBuilder(this)
+            .setNegativeButton("取消") { _, _ -> model.cancelConfirmation() }
+            .setOnCancelListener { model.cancelConfirmation() }
+        val review = state.review
+        if (review != null) {
+            dialog.setTitle("确认移除图片？").setMessage(state.message)
+                .setPositiveButton("仅确认本次") { _, _ -> model.approve(review) }
+        } else {
+            dialog.setTitle("重新同步图库？")
+                .setMessage("云端图库已被清空。继续同步会将本机图片重新上传到 ${state.account}。")
+                .setPositiveButton("重新同步") { _, _ -> model.sync(CloudAction.RECONNECT, state.generation) }
+        }
+        confirmation = dialog.show()
+    }
+
+    private fun showConflict(binding: ActivityCloudSyncBinding, items: List<CloudPending>, page: Int) {
+        val index = page.coerceIn(items.indices)
+        model.conflictIndex = index
+        val item = items[index]
+        binding.conflictTitle.text = "待处理  ${index + 1} / ${items.size}"
+        binding.previousConflict.isVisible = index > 0
+        binding.nextConflict.isVisible = index < items.lastIndex
+        binding.previousConflict.setOnClickListener { showConflict(binding, items, index - 1) }
+        binding.nextConflict.setOnClickListener { showConflict(binding, items, index + 1) }
+        binding.conflictReason.text = if (item.localFile == null) "本机已删除，云端已修改" else "云端已删除，本机已修改"
+        binding.conflictDetails.text = buildList {
+            if (item.categories.isNotEmpty()) add("分组：" + item.categories.joinToString("、"))
+            if (item.keywords.isNotEmpty()) add("关键词：" + item.keywords.joinToString("、"))
+        }.joinToString("\n")
+        binding.keepConflict.setOnClickListener { model.resolve(item, keep = true) }
+        binding.deleteConflict.setOnClickListener { model.resolve(item, keep = false) }
+        binding.retryPreview.setOnClickListener { showConflict(binding, items, index) }
+        binding.retryPreview.isVisible = false
+        binding.conflictImage.setImageDrawable(null)
+        binding.conflictProgress.isVisible = true
+        preview?.cancel()
+        preview = lifecycleScope.launch {
+            val image = try {
+                model.preview(item)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                null
+            }
+            binding.conflictProgress.isVisible = false
+            binding.retryPreview.isVisible = image == null
+            if (image != null) binding.conflictImage.setImageBitmap(image)
+        }
     }
 
     private suspend fun showSamples(strip: LinearLayout, names: List<String>) {

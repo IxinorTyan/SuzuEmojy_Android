@@ -175,12 +175,10 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
         when (update.status) {
             RemoteRefUpdate.Status.OK, RemoteRefUpdate.Status.UP_TO_DATE -> Unit
             RemoteRefUpdate.Status.REJECTED_REMOTE_CHANGED, RemoteRefUpdate.Status.REJECTED_NONFASTFORWARD ->
-                throw Stale()
+                throw CloudStaleException()
             else -> throw IOException("云图库未接受更新，请检查仓库权限。")
         }
     }
-
-    class Stale : IOException("其他设备已更新云图库，请重新同步。")
 
     override fun close() {
         auth.clear()

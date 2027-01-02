@@ -32,7 +32,7 @@ internal class SyncMerge private constructor(
     }
 }
 
-private fun SyncLibrary.without(held: Set<String>) =
+internal fun SyncLibrary.without(held: Set<String>) =
     if (held.isEmpty()) this else copy(resources = resources.filterNot { it.key in held })
 
 private class Merge(val old: SyncLibrary, val left: SyncLibrary, other: SyncLibrary, incomplete: Boolean) {

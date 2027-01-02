@@ -21,14 +21,6 @@
             android:layout_weight="1" />
 
         <androidx.appcompat.widget.AppCompatImageButton
-            android:id="@+id/btnCloudSync"
-            style="@style/Widget.Suzu.IconAction"
-            android:layout_width="48dp"
-            android:layout_height="48dp"
-            app:srcCompat="@drawable/ic_cloud_sync"
-            android:contentDescription="云端同步" />
-
-        <androidx.appcompat.widget.AppCompatImageButton
             android:id="@+id/btnImport"
             style="@style/Widget.Suzu.IconAction"
             android:layout_width="48dp"

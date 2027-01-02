@@ -11,10 +11,19 @@ import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.delete.ResourceDeletion
 import com.suzu.test.resource.sync.CloudSync
 import com.suzu.test.resource.sync.CloudAction
+import com.suzu.test.resource.sync.CloudDeleteException
+import com.suzu.test.resource.sync.CloudPending
+import com.suzu.test.resource.sync.CloudSelectionException
+import com.suzu.test.resource.sync.CloudStaleException
+import com.suzu.test.resource.sync.massDeletion
 import com.suzu.test.resource.sync.CloudRecent
 import com.suzu.test.resource.sync.CloudResetException
 import kotlinx.coroutines.runBlocking
 import org.eclipse.jgit.api.Git
+import org.eclipse.jgit.lib.CommitBuilder
+import org.eclipse.jgit.lib.PersonIdent
+import org.eclipse.jgit.lib.RefUpdate
+import org.eclipse.jgit.revwalk.RevWalk
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -40,6 +49,7 @@ class CloudSyncTest {
         val db = Room.inMemoryDatabaseBuilder(app, SuzuDatabase::class.java).build()
         val dao = db.resourceDao()
         var recent: CloudRecent? = null
+        var pending = emptyList<CloudPending>()
 
         suspend fun add(color: Int): Long {
             val output = ByteArrayOutputStream()
@@ -58,14 +68,51 @@ class CloudSyncTest {
             return id
         }
 
-        suspend fun sync(action: CloudAction = CloudAction.SYNC, generation: String? = null): Int {
-            val gallery = CloudSync(context, db, action, generation)
+        suspend fun sync(action: CloudAction = CloudAction.SYNC, generation: String? = null, resolve: CloudPending? = null,
+                         keep: Boolean = false, approval: String? = null, race: (() -> Unit)? = null): Int {
+            val gallery = CloudSync(context, db, action, generation, resolve, keep, approval) { message, done, total ->
+                if (message == "正在打包图片" && done == total) race?.invoke()
+            }
             try {
-                return gallery.run(origin.toURI().toString(), 101, "synthetic")
+                return gallery.run(origin.toURI().toString(), 101, "synthetic").also { pending = gallery.pending }
             } finally {
                 recent = gallery.recent
                 assertFalse(File(context.cacheDir, "cloud-transfer").exists())
             }
+        }
+    }
+
+    @Test fun deletionThresholds() {
+        assertFalse(massDeletion(0, 0))
+        assertFalse(massDeletion(1, 20))
+        assertTrue(massDeletion(2, 2))
+        assertFalse(massDeletion(9, 10))
+        assertFalse(massDeletion(29, 100))
+        assertTrue(massDeletion(30, 100))
+        assertFalse(massDeletion(99, 1800))
+        assertTrue(massDeletion(100, 1800))
+    }
+
+    // Replace the Git head between snapshot and push without changing any object in its tree.
+    private fun advanceHead() {
+        Git.open(origin).use { git ->
+            val repo = git.repository
+            val branch = "refs/heads/suzu-sync-v1"
+            val prior = RevWalk(repo).use { it.parseCommit(repo.resolve(branch)) }
+            val actor = PersonIdent("Test", "test@example.org")
+            val next = repo.newObjectInserter().use { out ->
+                val commit = CommitBuilder().apply {
+                    setTreeId(prior.tree)
+                    setParentId(prior)
+                    author = actor
+                    committer = actor
+                    message = "concurrent publication"
+                }
+                out.insert(commit).also { out.flush() }
+            }
+            val update = repo.updateRef(branch)
+            update.setNewObjectId(next)
+            assertEquals(RefUpdate.Result.FAST_FORWARD, update.update())
         }
     }
 
@@ -107,7 +154,11 @@ class CloudSyncTest {
             ResourceDeletion(a.db, File(a.context.filesDir, "resources")).deleteBatch(listOf(added.id), null)
             assertEquals(1, a.sync())
             assertEquals(1, a.recent?.removedCloud)
-            assertEquals(1, b.sync())
+            // B has no completed checkpoint: first publication recovery is manual.
+            val replace = runCatching { b.sync() }.exceptionOrNull() as CloudDeleteException
+            assertEquals(1, replace.localCount)
+            assertEquals(blue, b.dao.getAllResourcesOrderedList().single().id)
+            assertEquals(1, b.sync(approval = replace.stamp))
             assertEquals(1, b.recent?.removedLocal)
             assertTrue(b.context.noBackupFilesDir.list().orEmpty().isEmpty())
             val row = b.dao.getAllResourcesOrderedList().single()
@@ -135,8 +186,26 @@ class CloudSyncTest {
             assertEquals("远端修改", b.dao.getAllResourcesOrderedList().single().keywords)
             a.dao.replaceKeywords(red, "编辑")
             ResourceDeletion(b.db, File(b.context.filesDir, "resources")).deleteBatch(listOf(row.id), null)
-            assertEquals(0, b.sync())
-            assertTrue(runCatching { a.sync() }.exceptionOrNull() is IOException)
+            val review = runCatching { b.sync() }.exceptionOrNull() as CloudDeleteException
+            assertEquals(1, review.cloudCount)
+            a.dao.replaceKeywords(red, "又一次编辑")
+            assertEquals(1, a.sync())
+            assertEquals(0, b.sync(approval = review.stamp))
+            val cloudChoice = b.pending.single()
+            assertEquals(null, cloudChoice.localFile)
+            assertEquals(listOf("又一次编辑"), cloudChoice.keywords)
+            val confirm = runCatching { b.sync(resolve = cloudChoice) }.exceptionOrNull() as CloudDeleteException
+            assertEquals(0, b.sync(resolve = cloudChoice, approval = confirm.stamp))
+            a.dao.replaceKeywords(red, "编辑")
+            assertEquals(1, a.sync())
+            val choice = a.pending.single()
+            assertEquals(choice, CloudPending.read(choice.json()))
+            assertEquals(null, a.recent)
+            assertEquals(1, a.sync())
+            assertEquals(choice, a.pending.single())
+            a.dao.replaceKeywords(red, "改动")
+            assertTrue(runCatching { a.sync(resolve = choice, keep = true) }.exceptionOrNull() is CloudSelectionException)
+            a.dao.replaceKeywords(red, "编辑")
             assertEquals("编辑", a.dao.getAllResourcesOrderedList().single().keywords)
             assertEquals(0, b.sync(CloudAction.CLEAR))
             val first = runCatching { a.sync(CloudAction.AUTOMATIC) }.exceptionOrNull() as CloudResetException
@@ -178,6 +247,58 @@ class CloudSyncTest {
                 b.dao.getAllResourcesOrderedList().map { it.fileMd5 }.toSet())
             assertEquals(3, b.sync())
             assertEquals(null, b.recent)
+
+            // A local edit is held across restart while an independent addition still uploads.
+            val remoteRed = b.dao.getAllResourcesOrderedList().single { it.keywords == "编辑" }
+            ResourceDeletion(b.db, File(b.context.filesDir, "resources")).deleteBatch(listOf(remoteRed.id), null)
+            assertEquals(2, b.sync())
+            a.dao.replaceKeywords(red, "保留")
+            a.add(Color.GRAY)
+            assertEquals(4, a.sync())
+            val localChoice = a.pending.single()
+            assertEquals(1, a.recent?.uploaded)
+            assertEquals(0, a.recent?.removedLocal)
+            assertEquals(3, b.sync())
+            assertEquals(4, a.sync())
+            assertEquals(4, a.sync(resolve = localChoice, keep = true))
+            assertEquals(4, b.sync())
+            val restored = b.dao.getAllResourcesOrderedList().single { it.keywords == "保留" }
+            b.dao.replaceKeywords(restored.id, "来自云端")
+            assertEquals(4, b.sync())
+            ResourceDeletion(a.db, File(a.context.filesDir, "resources")).deleteBatch(listOf(red), null)
+            assertEquals(3, a.sync())
+            assertEquals(null, a.pending.single().localFile)
+            assertEquals(4, a.sync(resolve = a.pending.single(), keep = true))
+            val back = a.dao.getAllResourcesOrderedList().single { it.keywords == "来自云端" }
+            a.dao.replaceKeywords(back.id, "应删除")
+            ResourceDeletion(b.db, File(b.context.filesDir, "resources")).deleteBatch(listOf(restored.id), null)
+            assertEquals(3, b.sync())
+            assertEquals(4, a.sync())
+            assertEquals(3, a.sync(resolve = a.pending.single()))
+            assertEquals(1, a.recent?.removedLocal)
+
+            var attempts = 0
+            a.add(Color.WHITE)
+            assertEquals(4, a.sync { if (++attempts == 1) advanceHead() })
+            assertEquals(2, attempts)
+            attempts = 0
+            a.add(Color.BLACK)
+            val stale = runCatching { a.sync { attempts++; advanceHead() } }.exceptionOrNull()
+            assertTrue(stale.toString(), stale is CloudStaleException)
+            assertEquals(2, attempts)
+            assertEquals(5, a.sync())
+            assertEquals(5, b.sync())
+            val ids = a.dao.getAllResourcesOrderedList().map { it.id }
+            ResourceDeletion(a.db, File(a.context.filesDir, "resources")).deleteBatch(ids, null)
+            a.add(Color.DKGRAY)
+            val batch = runCatching { a.sync() }.exceptionOrNull() as CloudDeleteException
+            assertEquals(5, batch.cloudCount)
+            b.db.categoryDao().rename(b.db.categoryDao().getAllCategories().single().id, "归档")
+            assertEquals(5, b.sync())
+            // A new cloud version must not reuse the original approval.
+            val newer = runCatching { a.sync(approval = batch.stamp) }.exceptionOrNull() as CloudDeleteException
+            assertTrue(batch.stamp != newer.stamp)
+            assertEquals(1, a.sync(approval = newer.stamp))
         } finally {
             a.db.close()
             b.db.close()

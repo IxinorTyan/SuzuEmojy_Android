@@ -25,7 +25,6 @@ import com.suzu.test.databinding.ViewResizeLimitBinding
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.db.entity.CategoryEntity
-import com.suzu.test.ui.cloud.CloudSyncActivity
 import com.suzu.test.ui.components.CategoryRows
 import com.suzu.test.ui.components.SuzuAction
 import com.suzu.test.ui.components.SuzuActionMenu
@@ -290,7 +289,6 @@ class LibraryActivity : AppCompatActivity() {
             viewModel.clearFilterState()
             binding.flFilterContainer.visibility = View.GONE
             binding.btnImport.visibility = View.GONE
-            binding.btnCloudSync.visibility = View.GONE
             binding.btnToggleSelectMode.visibility = View.GONE
             binding.tvSortingModeHint.visibility = View.VISIBLE
 
@@ -311,7 +309,6 @@ class LibraryActivity : AppCompatActivity() {
             dragHelper = null
             binding.flFilterContainer.visibility = View.VISIBLE
             binding.btnImport.visibility = if (!isSelectionMode) View.VISIBLE else View.GONE
-            binding.btnCloudSync.visibility = binding.btnImport.visibility
             binding.btnToggleSelectMode.visibility = View.VISIBLE
             binding.tvSortingModeHint.visibility = View.GONE
         }
@@ -375,9 +372,6 @@ class LibraryActivity : AppCompatActivity() {
             }
         }
 
-        binding.btnCloudSync.setOnClickListener {
-            startActivity(Intent(this, CloudSyncActivity::class.java).putExtra(CloudSyncActivity.EXTRA_QUICK_SYNC, true))
-        }
         binding.btnToggleSelectMode.setOnClickListener {
             if (isSortingMode) {
                 setSortingMode(false)
@@ -439,7 +433,6 @@ class LibraryActivity : AppCompatActivity() {
 
         binding.btnToggleSelectMode.isSelected = enabled
         binding.btnImport.visibility = if (!enabled && !isSortingMode) View.VISIBLE else View.GONE
-        binding.btnCloudSync.visibility = binding.btnImport.visibility
         binding.llBatchActionBar.visibility = if (enabled) View.VISIBLE else View.GONE
 
         libraryPagerAdapter.setSelectionState(isSelectionMode, selectedIds)
