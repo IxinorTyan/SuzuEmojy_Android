@@ -2,17 +2,19 @@ package com.suzu.test.ui.cloud
 
 import android.app.Application
 import androidx.lifecycle.AndroidViewModel
-import androidx.lifecycle.viewModelScope
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.resource.sync.CloudAction
 import com.suzu.test.resource.sync.CloudResetException
 import com.suzu.test.resource.sync.CloudSync
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.IOException
 
@@ -24,71 +26,155 @@ internal enum class CloudStep(val action: String?) {
 internal data class CloudState(
     val step: CloudStep, val message: String, val account: String = "", val code: String = "",
     val url: String = "", val canCreate: Boolean = false, val s3: Boolean = false, val percent: Int? = null,
-    val generation: String? = null
+    val generation: String? = null, val hours: Int = 0, val lastSync: Long = 0
 )
 
-class CloudSyncViewModel(private val app: Application) : AndroidViewModel(app) {
+class CloudSyncViewModel(app: Application) : AndroidViewModel(app) {
+    private val session = CloudSession.get(app)
+    internal val state = session.state
+    internal var openedCode = ""
+    internal var checkOnReturn = false
+    private var quickRequested = false
+
+    internal fun quickSync() {
+        if (quickRequested) return
+        quickRequested = true
+        session.quickSync()
+    }
+
+    internal fun setHours(hours: Int) = session.setHours(hours)
+    internal fun login() = session.login()
+    internal fun checkAccess() = session.checkAccess()
+    internal fun saveStorage(endpoint: String, region: String, bucket: String, accessKey: String, secretKey: String) =
+        session.saveStorage(endpoint, region, bucket, accessKey, secretKey)
+    internal fun cancelReconnect() = session.cancelReconnect()
+    internal fun sync(action: CloudAction = CloudAction.SYNC, generation: String? = null) = session.sync(action, generation)
+    internal fun disconnect() = session.disconnect()
+}
+
+/** One account, refresh token and transfer in the application process, independent of the screen. */
+internal class CloudSession private constructor(private val app: Application) {
+    companion object {
+        private var instance: CloudSession? = null
+        @Synchronized fun get(app: Application) = instance ?: CloudSession(app).also { instance = it }
+    }
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val vault = CloudCredentials(app)
     private val mutable = MutableStateFlow(CloudState(CloudStep.BUSY, "正在读取登录信息…"))
     internal val state = mutable.asStateFlow()
-    private var operation: Job? = null
+    private val operation = Mutex()
     private var saved: JSONObject? = null
     private var pending: JSONObject? = null
-    internal var openedCode = ""
-    internal var checkOnReturn = false
+    private var hours = 0
+    private val lastSync get() = saved?.optLong("lastSync") ?: 0L
 
-    init {
-        viewModelScope.launch(Dispatchers.IO) {
-            try {
-                saved = vault.load()
-                ready()
-            } catch (_: Exception) {
-                mutable.value = CloudState(CloudStep.LOCKED, "无法读取本机登录，请退出后重新连接。")
-            }
+    private val loaded = scope.launch(Dispatchers.IO) {
+        try {
+            saved = vault.load()
+            hours = CloudSyncJobService.hours(app)
+            if (lastSync == 0L) stopSchedule()
+            ready()
+        } catch (_: Exception) {
+            CloudSyncJobService.schedule(app, 0)
+            mutable.value = CloudState(CloudStep.LOCKED, "无法读取本机登录，请退出后重新连接。")
         }
     }
 
     private fun ready() {
         mutable.value = saved?.let {
-            CloudState(CloudStep.SYNC, "同步表情、分组和关键词，包括删除操作。", it.getString("name"),
-                s3 = it.optString("provider") == "s3")
+            CloudState(CloudStep.SYNC, it.optString("status", "同步表情、分组和关键词，包括删除操作。"),
+                it.getString("name"), s3 = it.optString("provider") == "s3", hours = hours, lastSync = lastSync)
         } ?: CloudState(CloudStep.LOGIN, "连接或创建私有图库。手机和电脑请使用同一 GitHub 账号。")
     }
 
+    private fun stopSchedule() {
+        if (hours != 0) CloudSyncJobService.schedule(app, 0)
+        hours = 0
+    }
+
+    internal fun setHours(value: Int) {
+        if (state.value.step != CloudStep.SYNC || value == hours || lastSync == 0L) return
+        run("正在设置定时同步…") {
+            CloudSyncJobService.schedule(app, value)
+            hours = value
+            ready()
+        }
+    }
+
     private fun run(status: String, block: suspend () -> Unit) {
-        if (operation?.isActive == true) return
-        val account = mutable.value.account
-        val s3 = mutable.value.s3
-        mutable.value = CloudState(CloudStep.BUSY, status, account, s3 = s3)
-        operation = viewModelScope.launch(Dispatchers.IO) {
-            try {
-                block()
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: GitHubLogin.Access) {
-                mutable.value = CloudState(CloudStep.ACCESS, e.message.orEmpty(), account, url = e.url,
-                    canCreate = e.install && saved == null)
-            } catch (e: GitHubLogin.Expired) {
+        scope.launch { execute(status, block) }
+    }
+
+    private suspend fun execute(status: String, block: suspend () -> Unit) {
+        if (!operation.tryLock()) return
+        val prior = mutable.value
+        val account = prior.account
+        val s3 = prior.s3
+        mutable.value = CloudState(CloudStep.BUSY, status, account, s3 = s3, lastSync = lastSync, hours = hours)
+        try {
+            withContext(Dispatchers.IO) {
+                try {
+                    block()
+                } catch (e: Exception) {
+                    if (e is CancellationException) throw e
+                    failure(e, account, s3)
+                }
+            }
+        } catch (e: CancellationException) {
+            if (mutable.value.step == CloudStep.BUSY) mutable.value = prior
+            throw e
+        } finally {
+            operation.unlock()
+        }
+    }
+
+    private fun failure(e: Exception, account: String, s3: Boolean) {
+        val offline = generateSequence<Throwable>(e) { it.cause }.any {
+            it is java.net.SocketTimeoutException || it is java.net.SocketException || it is java.net.UnknownHostException
+        }
+        val transient = offline || generateSequence<Throwable>(e) { it.cause }.any {
+            it is java.io.InterruptedIOException || it is javax.net.ssl.SSLException ||
+                it.message?.contains(Regex("HTTP (429|5[0-9]{2})")) == true
+        }
+        val paused = hours != 0 && !transient
+        if (paused) stopSchedule()
+        val result = when (e) {
+            is GitHubLogin.Access -> CloudState(CloudStep.ACCESS, e.message.orEmpty(), account, url = e.url,
+                canCreate = e.install && saved == null)
+            is GitHubLogin.Expired -> {
                 pending = null
-                mutable.value = CloudState(CloudStep.LOGIN, e.message.orEmpty(), account)
-            } catch (e: CloudResetException) {
-                mutable.value = CloudState(CloudStep.RECONNECT, "云端图库已清空，本机图片已保留。", account,
-                    s3 = s3, generation = e.generation)
-            } catch (e: Exception) {
+                CloudState(CloudStep.LOGIN, e.message.orEmpty(), account)
+            }
+            is CloudResetException -> CloudState(CloudStep.RECONNECT, "云端图库已清空，本机图片已保留。", account,
+                s3 = s3, generation = e.generation)
+            else -> {
                 val step = when {
                     pending != null -> CloudStep.CHECK
                     saved != null -> CloudStep.SYNC
                     else -> CloudStep.LOGIN
                 }
-                val message = when (e) {
-                    is java.net.SocketTimeoutException, is java.net.SocketException, is java.net.UnknownHostException ->
-                        "无法连接云端，请检查网络后重试。"
-                    is IOException, is IllegalArgumentException -> e.message
+                val message = when {
+                    offline -> "无法连接云端，请检查网络后重试。"
+                    e is IOException || e is IllegalArgumentException -> e.message
                     else -> null
                 }
-                mutable.value = CloudState(step, message ?: "连接失败，请重试。", account, s3 = s3)
+                CloudState(step, message ?: "连接失败，请重试。", account, s3 = s3)
             }
         }
+        val message = (if (paused) "定时同步已暂停。" else "") + result.message
+        if (paused || e is CloudResetException) {
+            saved?.let { session ->
+                session.put("lastSync", 0).put("status", message)
+                try {
+                    vault.save(session)
+                } catch (_: Exception) {
+                    mutable.value = CloudState(CloudStep.LOCKED, "无法保存本机登录，请退出后重新连接。")
+                    return
+                }
+            }
+        }
+        mutable.value = result.copy(message = message, hours = hours, lastSync = lastSync)
     }
 
     internal fun login() = run("正在获取登录码…") {
@@ -130,14 +216,40 @@ class CloudSyncViewModel(private val app: Application) : AndroidViewModel(app) {
 
     internal fun cancelReconnect() = ready()
 
-    internal fun sync(action: CloudAction = CloudAction.SYNC, generation: String? = null) = run("正在连接云端…") {
+    internal fun quickSync() {
+        if (operation.isLocked) return
+        scope.launch {
+            loaded.join()
+            if (state.value.step == CloudStep.SYNC && lastSync > 0) sync(CloudAction.SYNC, null)
+        }
+    }
+
+    internal suspend fun scheduled() {
+        loaded.join()
+        if (hours == 0 || lastSync == 0L || state.value.step != CloudStep.SYNC) return
+        execute("正在连接云端…") { transfer(CloudAction.AUTOMATIC, null) }
+    }
+
+    internal fun sync(action: CloudAction, generation: String?) {
+        val required = if (action == CloudAction.RECONNECT) CloudStep.RECONNECT else CloudStep.SYNC
+        if (state.value.step != required) return
+        run("正在连接云端…") { transfer(action, generation) }
+    }
+
+    private suspend fun transfer(action: CloudAction, generation: String?) {
         val session = checkNotNull(saved)
+        if (action == CloudAction.CLEAR) {
+            stopSchedule()
+            session.put("lastSync", 0).remove("status")
+            vault.save(session)
+        }
         val s3 = session.optString("provider") == "s3"
         val name = session.getString("name")
         val gallery = CloudSync(app, DatabaseProvider.getDatabase(app), action, generation) { message, done, total ->
             val percent = if (total > 0) (done.coerceIn(0, total) * 100L / total).toInt() else null
             val status = if (percent != null) "$message $done / $total（$percent%）" else message
-            mutable.value = CloudState(CloudStep.BUSY, status, name, s3 = s3, percent = percent)
+            mutable.value = CloudState(CloudStep.BUSY, status, name, s3 = s3, percent = percent,
+                hours = hours, lastSync = lastSync)
         }
         val count = if (s3) {
             gallery.syncS3(session.getString("endpoint"), session.getString("region"), session.getString("bucket"),
@@ -151,10 +263,13 @@ class CloudSyncViewModel(private val app: Application) : AndroidViewModel(app) {
             gallery.skipped > 0 -> "已同步 $count 张表情，跳过 ${gallery.skipped} 张无法校验的图片。"
             else -> "同步完成，共 $count 张表情。"
         }
-        mutable.value = CloudState(CloudStep.SYNC, result, name, s3 = s3)
+        if (action != CloudAction.CLEAR) session.put("lastSync", System.currentTimeMillis())
+        vault.save(session.put("status", result))
+        ready()
     }
 
     internal fun disconnect() = run("正在退出…") {
+        stopSchedule()
         vault.clear()
         saved = null
         pending = null

@@ -17,7 +17,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.UUID
 
-internal enum class CloudAction { SYNC, CLEAR, RECONNECT }
+internal enum class CloudAction { SYNC, CLEAR, RECONNECT, AUTOMATIC }
 internal class CloudResetException(val generation: String) : IOException("云图库已被清空，需要重新确认同步。")
 
 internal interface CloudStore {
@@ -83,6 +83,8 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
             throw IOException("云图库已变更，请重新同步。")
         if (old?.generation != null && before.revision == null && action != CloudAction.RECONNECT)
             throw CloudResetException(old.generation)
+        if (action == CloudAction.AUTOMATIC && before.revision == null)
+            throw IOException("请先手动同步一次。")
         val held = before.skipped
         skipped = held.size
         val common = gallery.common(before)

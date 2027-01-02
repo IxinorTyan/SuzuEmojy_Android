@@ -7,6 +7,7 @@ import android.content.DialogInterface
 import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
+import android.text.format.DateUtils
 import android.widget.Toast
 import androidx.activity.viewModels
 import androidx.appcompat.app.AlertDialog
@@ -20,10 +21,18 @@ import com.suzu.test.R
 import com.suzu.test.databinding.ActivityCloudSyncBinding
 import com.suzu.test.databinding.DialogObjectStorageBinding
 import com.suzu.test.resource.sync.CloudAction
+import com.suzu.test.ui.components.SuzuAction
+import com.suzu.test.ui.components.SuzuActionMenu
 import kotlinx.coroutines.launch
 import java.net.URI
 
 class CloudSyncActivity : AppCompatActivity() {
+    companion object {
+        const val EXTRA_QUICK_SYNC = "quickSync"
+        private val hours = intArrayOf(0, 2, 24)
+        private val frequencies = arrayOf("仅手动", "每 2 小时", "每天一次")
+    }
+
     private val model: CloudSyncViewModel by viewModels()
     private var reconnect: AlertDialog? = null
 
@@ -34,15 +43,16 @@ class CloudSyncActivity : AppCompatActivity() {
         binding.header.onBack { finish() }
         binding.create.setOnClickListener { open(GitHubLogin.CREATE) }
         binding.objectStorage.setOnClickListener { configureStorage() }
-        binding.disconnect.setOnClickListener { model.disconnect() }
-        binding.clearCloud.setOnClickListener {
-            val state = model.state.value
-            if (state.step != CloudStep.SYNC) return@setOnClickListener
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_QUICK_SYNC, false)) model.quickSync()
+        binding.manage.setOnClickListener { manage() }
+        binding.schedule.setOnClickListener {
             MaterialAlertDialogBuilder(this)
-                .setTitle("清空云端图库？")
-                .setMessage("将清空 ${state.account} 中的云端图库。本机图片会保留，清空操作无法撤销。")
+                .setTitle("同步频率")
+                .setSingleChoiceItems(frequencies, hours.indexOf(model.state.value.hours)) { dialog, which ->
+                    dialog.dismiss()
+                    model.setHours(hours[which])
+                }
                 .setNegativeButton("取消", null)
-                .setPositiveButton("清空云端图库") { _, _ -> model.sync(CloudAction.CLEAR) }
                 .show()
         }
         binding.action.setOnClickListener {
@@ -69,12 +79,18 @@ class CloudSyncActivity : AppCompatActivity() {
                         (state.step == CloudStep.BUSY && state.percent == null)
                     binding.transferProgress.isVisible = state.percent != null
                     state.percent?.let { binding.transferProgress.setProgressCompat(it, false) }
-                    binding.clearCloud.isVisible = state.step == CloudStep.SYNC
+                    binding.lastSync.isVisible = state.lastSync > 0 && state.step != CloudStep.BUSY
+                    if (binding.lastSync.isVisible) {
+                        val flags = DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_TIME or DateUtils.FORMAT_SHOW_YEAR
+                        binding.lastSync.text = "上次同步：" + DateUtils.formatDateTime(this@CloudSyncActivity, state.lastSync, flags)
+                    }
+                    binding.schedule.isVisible = state.step == CloudStep.SYNC && state.lastSync > 0
+                    if (binding.schedule.isVisible) binding.frequency.text = frequencies[hours.indexOf(state.hours)]
                     binding.action.text = state.step.action
                     binding.action.isVisible = state.step.action != null
                     binding.create.isVisible = state.canCreate
                     binding.objectStorage.isVisible = state.step == CloudStep.LOGIN && state.account.isEmpty()
-                    binding.disconnect.isVisible = state.step != CloudStep.BUSY && state.step != CloudStep.CODE &&
+                    binding.manage.isVisible = state.step != CloudStep.BUSY && state.step != CloudStep.CODE &&
                         (state.step != CloudStep.LOGIN || state.account.isNotEmpty())
                     if (state.step == CloudStep.CODE && model.openedCode != state.code) openCode(state)
                     if (state.step == CloudStep.RECONNECT && reconnect?.isShowing != true) {
@@ -94,6 +110,28 @@ class CloudSyncActivity : AppCompatActivity() {
     override fun onDestroy() {
         reconnect?.dismiss()
         super.onDestroy()
+    }
+
+    private fun manage() {
+        val state = model.state.value
+        val actions = mutableListOf(SuzuAction("disconnect", "断开连接", R.drawable.ic_close_24) {
+            MaterialAlertDialogBuilder(this)
+                .setTitle("断开连接？")
+                .setNegativeButton("取消", null)
+                .setPositiveButton("断开连接") { _, _ -> model.disconnect() }
+                .show()
+        })
+        if (state.step == CloudStep.SYNC) {
+            actions.add(SuzuAction("clear", "清空云端图库", R.drawable.ic_batch_delete, destructive = true) {
+                MaterialAlertDialogBuilder(this)
+                    .setTitle("清空云端图库？")
+                    .setMessage("将清空 ${state.account} 中的云端图库。本机图片会保留，清空操作无法撤销。")
+                    .setNegativeButton("取消", null)
+                    .setPositiveButton("清空云端图库") { _, _ -> model.sync(CloudAction.CLEAR) }
+                    .show()
+            })
+        }
+        SuzuActionMenu.show(this, "管理", actions)
     }
 
     private fun configureStorage() {

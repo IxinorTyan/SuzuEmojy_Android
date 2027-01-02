@@ -76,6 +76,7 @@ class CloudSyncTest {
             }
             val red = a.seed(Color.RED, true)
             val blue = b.seed(Color.BLUE, false)
+            assertTrue(runCatching { a.sync(CloudAction.AUTOMATIC) }.exceptionOrNull() is IOException)
             assertEquals(1, a.sync())
             val sqlite = b.db.openHelper.writableDatabase
             sqlite.execSQL("""CREATE TRIGGER fail_apply BEFORE INSERT ON lan_sync_state
@@ -84,7 +85,7 @@ class CloudSyncTest {
             assertTrue(failure.toString(), failure?.message?.contains("test interruption") == true)
             sqlite.execSQL("DROP TRIGGER fail_apply")
             assertEquals(1, b.dao.getAllResourcesOrderedList().size)
-            assertEquals(2, a.sync())
+            assertEquals(2, a.sync(CloudAction.AUTOMATIC))
             val added = a.dao.getAllResourcesOrderedList().single { it.id != red }
             a.dao.replaceKeywords(red, "电脑")
             ResourceDeletion(a.db, File(a.context.filesDir, "resources")).deleteBatch(listOf(added.id), null)
@@ -119,7 +120,7 @@ class CloudSyncTest {
             assertTrue(runCatching { a.sync() }.exceptionOrNull() is IOException)
             assertEquals("编辑", a.dao.getAllResourcesOrderedList().single().keywords)
             assertEquals(0, b.sync(CloudAction.CLEAR))
-            val first = runCatching { a.sync() }.exceptionOrNull() as CloudResetException
+            val first = runCatching { a.sync(CloudAction.AUTOMATIC) }.exceptionOrNull() as CloudResetException
             assertEquals("编辑", a.dao.getAllResourcesOrderedList().single().keywords)
             assertEquals(0, b.sync(CloudAction.CLEAR))
             assertTrue(runCatching { a.sync(CloudAction.RECONNECT, first.generation) }.exceptionOrNull() is IOException)

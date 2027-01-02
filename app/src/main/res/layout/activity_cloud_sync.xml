@@ -4,8 +4,15 @@
     android:layout_width="match_parent" android:layout_height="match_parent" android:background="@color/ui_canvas">
     <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
         android:paddingHorizontal="@dimen/ui_gutter" android:paddingBottom="20dp" android:orientation="vertical">
-        <com.suzu.test.ui.components.SuzuPageHeader android:id="@+id/header"
-            android:layout_width="match_parent" android:layout_height="wrap_content" app:pageTitle="云端同步" />
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal" android:gravity="center_vertical">
+            <com.suzu.test.ui.components.SuzuPageHeader android:id="@+id/header"
+                android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                app:pageTitle="云端同步" />
+            <com.google.android.material.button.MaterialButton android:id="@+id/manage"
+                style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="wrap_content"
+                android:layout_height="wrap_content" android:text="管理" android:visibility="gone" />
+        </LinearLayout>
         <com.google.android.material.card.MaterialCardView style="@style/Widget.Suzu.Card"
             android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp">
             <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
@@ -20,6 +27,9 @@
                 <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:layout_marginTop="10dp" android:textAppearance="@style/TextAppearance.Suzu.RowTitle"
                     android:accessibilityLiveRegion="polite" />
+                <TextView android:id="@+id/lastSync" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp" android:textAppearance="@style/TextAppearance.Suzu.Secondary"
+                    android:visibility="gone" />
                 <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/progress"
                     android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
                     android:indeterminate="true" android:visibility="gone" />
@@ -37,11 +47,18 @@
         <com.google.android.material.button.MaterialButton android:id="@+id/objectStorage"
             style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
             android:layout_marginTop="10dp" android:text="S3 兼容存储（高级）" android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton android:id="@+id/disconnect"
-            style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="10dp" android:text="断开连接" android:visibility="gone" />
-        <com.google.android.material.button.MaterialButton android:id="@+id/clearCloud"
-            style="@style/Widget.MaterialComponents.Button.TextButton" android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:textColor="@color/ui_danger" android:text="清空云端图库" android:visibility="gone" />
+        <com.google.android.material.card.MaterialCardView android:id="@+id/schedule"
+            style="@style/Widget.Suzu.Card" android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:clickable="true" android:focusable="true" android:visibility="gone">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+                android:padding="16dp" android:gravity="center_vertical" android:orientation="horizontal">
+                <TextView android:layout_width="0dp" android:layout_weight="1" android:layout_height="wrap_content"
+                    android:text="同步频率" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+                <TextView android:id="@+id/frequency" android:layout_width="wrap_content" android:layout_height="wrap_content"
+                    android:textAppearance="@style/TextAppearance.Suzu.RowTitle" android:textColor="@color/ui_accent"
+                    android:drawableEnd="@drawable/ic_about_chevron_right" android:drawableTint="@color/ui_subtle"
+                    android:drawablePadding="6dp" android:gravity="center_vertical" />
+            </LinearLayout>
+        </com.google.android.material.card.MaterialCardView>
     </LinearLayout>
 </ScrollView>
