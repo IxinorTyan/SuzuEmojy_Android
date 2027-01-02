@@ -83,16 +83,23 @@ internal class CloudGit(private val scratch: File, private val remote: String, t
         require(tree.keys == paths) { "云图库文件与清单不一致。" }
     }
 
-    override suspend fun download(paths: Collection<String>, write: suspend (String, InputStream) -> Unit) {
+    // A gallery view needs only the blob IDs, never an open repository between batches.
+    fun snapshot(): Map<String, ObjectId> = tree
+
+    override suspend fun download(paths: Collection<String>, write: suspend (String, InputStream) -> Unit) =
+        download(tree, paths, write)
+
+    suspend fun download(objects: Map<String, ObjectId>, paths: Collection<String>,
+                         write: suspend (String, InputStream) -> Unit) {
         val batch = File(scratch, "batch")
         for (group in paths.chunked(64)) {
             currentCoroutineContext().ensureActive()
             Git.init().setBare(true).setDirectory(batch).call().use { temp ->
                 val store = temp.repository
-                fetch(store, group.map(tree::getValue))
+                fetch(store, group.map(objects::getValue))
                 for (path in group) {
                     currentCoroutineContext().ensureActive()
-                    store.open(tree.getValue(path), Constants.OBJ_BLOB).openStream().use { write(path, it) }
+                    store.open(objects.getValue(path), Constants.OBJ_BLOB).openStream().use { write(path, it) }
                 }
             }
             check(batch.deleteRecursively())

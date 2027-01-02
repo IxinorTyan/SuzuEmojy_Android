@@ -55,6 +55,7 @@ class CloudSyncActivity : AppCompatActivity() {
         binding.create.setOnClickListener { open(GitHubLogin.CREATE) }
         binding.objectStorage.setOnClickListener { configureStorage() }
         binding.manage.setOnClickListener { manage() }
+        binding.browse.setOnClickListener { startActivity(Intent(this, CloudGalleryActivity::class.java)) }
         binding.schedule.setOnClickListener {
             MaterialAlertDialogBuilder(this)
                 .setTitle("同步频率")
@@ -98,6 +99,7 @@ class CloudSyncActivity : AppCompatActivity() {
                     if (binding.schedule.isVisible) binding.frequency.text = frequencies[hours.indexOf(state.hours)]
                     binding.action.text = state.step.action
                     binding.action.isVisible = state.step.action != null
+                    binding.browse.isVisible = state.step == CloudStep.SYNC
                     binding.create.isVisible = state.canCreate
                     binding.objectStorage.isVisible = state.step == CloudStep.LOGIN && state.account.isEmpty()
                     binding.manage.isVisible = state.step != CloudStep.BUSY && state.step != CloudStep.CODE &&

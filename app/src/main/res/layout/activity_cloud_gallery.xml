@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent" android:layout_height="match_parent"
+    android:orientation="vertical" android:padding="8dp" android:background="@color/ui_canvas">
+
+    <include android:id="@+id/heading" layout="@layout/view_suzu_page_heading" />
+    <EditText android:id="@+id/search" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:layout_marginHorizontal="8dp" android:layout_marginTop="8dp" android:minHeight="48dp"
+        android:background="@drawable/bg_ui_input" android:drawableStart="@drawable/ic_search_24"
+        android:drawableTint="@color/ui_muted" android:drawablePadding="9dp"
+        android:hint="搜索关键词，多个词用空格分隔" android:imeOptions="actionSearch" android:inputType="text"
+        android:maxLines="1" android:textSize="14sp" android:textColor="@color/ui_ink" android:textColorHint="@color/ui_muted"
+        android:paddingHorizontal="12dp" android:paddingVertical="10dp" android:visibility="gone" />
+    <com.google.android.material.tabs.TabLayout android:id="@+id/tabs" android:layout_width="match_parent"
+        android:layout_height="wrap_content" android:background="@color/ui_canvas" android:visibility="gone"
+        app:tabMode="scrollable" app:tabGravity="start" app:tabTextColor="@color/ui_muted"
+        app:tabSelectedTextColor="@color/ui_accent" app:tabIndicatorColor="@color/ui_accent" />
+    <com.google.android.material.progressindicator.LinearProgressIndicator android:id="@+id/progress"
+        android:layout_width="match_parent" android:layout_height="wrap_content" android:indeterminate="true" />
+    <LinearLayout android:id="@+id/error" android:layout_width="match_parent" android:layout_height="wrap_content"
+        android:orientation="horizontal" android:gravity="center_vertical" android:paddingHorizontal="8dp" android:visibility="gone">
+        <TextView android:id="@+id/reason" android:layout_width="0dp" android:layout_weight="1"
+            android:layout_height="wrap_content" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+        <com.google.android.material.button.MaterialButton android:id="@+id/retry"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="重试" />
+    </LinearLayout>
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
+        <androidx.recyclerview.widget.RecyclerView android:id="@+id/grid" android:layout_width="match_parent"
+            android:layout_height="match_parent" android:padding="5dp" android:scrollbars="vertical" />
+        <TextView android:id="@+id/empty" android:layout_width="wrap_content" android:layout_height="wrap_content"
+            android:layout_gravity="center" android:visibility="gone" android:textAppearance="@style/TextAppearance.Suzu.RowTitle" />
+    </FrameLayout>
+</LinearLayout>

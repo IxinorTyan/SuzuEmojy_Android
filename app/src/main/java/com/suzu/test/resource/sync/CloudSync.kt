@@ -2,7 +2,6 @@ package com.suzu.test.resource.sync
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.util.AtomicFile
 import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.resource.PackageIcons
@@ -51,7 +50,7 @@ internal interface CloudStore {
     suspend fun publish(revision: String, manifest: ByteArray, paths: Set<String>, added: Map<String, File>)
 }
 
-internal class CloudSync(private val context: Context, db: SuzuDatabase,
+internal class CloudSync(private val context: Context, private val db: SuzuDatabase,
                          private val action: CloudAction = CloudAction.SYNC,
                          private val confirmedGeneration: String? = null,
                          private val resolve: CloudPending? = null,
@@ -105,42 +104,38 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
         }
     }
 
-    suspend fun preview(session: JSONObject, item: CloudPending): Bitmap? = withContext(Dispatchers.IO) {
-        item.localFile?.let { return@withContext thumbnail(File(context.filesDir, "resources/$it")) }
+    suspend fun browse(session: JSONObject): CloudGallery {
+        if (session.optString("provider") == "s3") return withContext(Dispatchers.IO) {
+            val store = CloudS3(session.getString("endpoint"), session.getString("region"), session.getString("bucket"),
+                session.getString("accessKey"), session.getString("secretKey"))
+            openGallery(readGallery(store), store::download)
+        }
+        return browseGit("https://github.com/${session.getString("owner")}/SuzuEmojy-Library.git", session.getString("access"))
+    }
+
+    internal suspend fun browseGit(remote: String, token: String): CloudGallery = withContext(Dispatchers.IO) {
         lock.withLock {
-            if (session.optString("provider") == "s3") {
-                preview(CloudS3(session.getString("endpoint"), session.getString("region"), session.getString("bucket"),
-                    session.getString("accessKey"), session.getString("secretKey")), item)
-            } else withGit("https://github.com/${session.getString("owner")}/SuzuEmojy-Library.git", session.getString("access")) {
-                preview(it, item)
+            withGit(remote, token) { git ->
+                val doc = readGallery(git)
+                val objects = git.snapshot()
+                openGallery(doc) { paths, write ->
+                    lock.withLock {
+                        withGit(remote, token) { batch -> batch.download(objects, paths, write) }
+                    }
+                }
             }
         }
     }
 
-    private suspend fun preview(store: CloudStore, item: CloudPending): Bitmap? {
-        val manifest = store.read()?.let(CloudManifest::read) ?: return null
-        val name = manifest.files[item.key] ?: return null
-        store.checkTree(manifest.paths())
-        val file = File(context.cacheDir, "cloud-preview")
-        try {
-            store.download(listOf(imagePath(name))) { _, stream ->
-                val hash = MessageDigest.getInstance("SHA-256")
-                file.outputStream().use { java.security.DigestInputStream(stream, hash).copyTo(it) }
-                if (hash.digest().cloudHex() != name.substringBefore('.')) throw IOException("云端图片校验失败。")
-            }
-            return thumbnail(file)
-        } finally {
-            file.delete()
-        }
-    }
+    private fun readGallery(store: CloudStore): CloudManifest? =
+        store.read()?.let(CloudManifest::read)?.also { store.checkTree(it.paths()) }
 
-    private fun thumbnail(file: File): Bitmap? {
-        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true; inSampleSize = 1 }
-        BitmapFactory.decodeFile(file.path, options)
-        val size = maxOf(options.outWidth, options.outHeight)
-        while (size / options.inSampleSize > 384) options.inSampleSize *= 2
-        options.inJustDecodeBounds = false
-        return BitmapFactory.decodeFile(file.path, options)
+    private fun openGallery(doc: CloudManifest?, download: GalleryDownload) =
+        CloudGallery(context, db, doc?.library ?: SyncLibrary(emptyList(), emptyList()), doc?.files.orEmpty(), download)
+
+    suspend fun preview(session: JSONObject, item: CloudPending): Bitmap? = withContext(Dispatchers.IO) {
+        item.localFile?.let { return@withContext localThumbnail(File(context.filesDir, "resources/$it"), 384) }
+        browse(session).load(listOf(item.key), 384)[item.key]
     }
 
     private suspend fun round(store: CloudStore, identity: String): Int {
@@ -154,7 +149,7 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
             return 0
         }
         progress("正在读取云端图库…", 0, 0)
-        val old = store.read()?.let { CloudManifest.read(it) }
+        val old = readGallery(store)
         val original = PackageIcons.sha256(identity.toByteArray()).take(32)
         val peer = old?.generation?.let { PackageIcons.sha256("$original:$it".toByteArray()).take(32) } ?: original
         val journal = AtomicFile(File(context.noBackupFilesDir, "cloud-pending-$peer"))
@@ -171,7 +166,6 @@ internal class CloudSync(private val context: Context, db: SuzuDatabase,
         skipped = before.skipped.size
         val common = gallery.common(before)
         if (old == null && before.revision != null) throw IOException("原云图库已不可用，已暂停同步。")
-        if (old != null) store.checkTree(old.paths())
         val remote = old?.library ?: empty
         val outstanding = if (journal.baseFile.exists() || File(journal.baseFile.path + ".bak").exists())
             JSONObject(journal.readFully().decodeToString()) else null

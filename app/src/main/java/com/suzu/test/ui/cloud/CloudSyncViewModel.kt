@@ -6,6 +6,7 @@ import androidx.lifecycle.AndroidViewModel
 import com.suzu.test.db.DatabaseProvider
 import com.suzu.test.resource.sync.CloudAction
 import com.suzu.test.resource.sync.CloudDeleteException
+import com.suzu.test.resource.sync.CloudGallery
 import com.suzu.test.resource.sync.CloudPending
 import com.suzu.test.resource.sync.CloudRecent
 import com.suzu.test.resource.sync.CloudResetException
@@ -20,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -264,11 +266,29 @@ internal class CloudSession private constructor(private val app: Application) {
         session.remove("reviewDeletes")
     }
 
+    internal suspend fun browse(): CloudGallery {
+        loaded.join()
+        val copy = operation.withLock {
+            withContext(Dispatchers.IO) {
+                val session = saved ?: throw IOException("请先连接云端图库。")
+                if (session.optString("provider") != "s3") {
+                    // resume verifies an existing repository ID; creation is only possible without one.
+                    if (!session.has("repo")) throw IOException("请先连接私有图库。")
+                    GitHubLogin.resume(session, vault)
+                }
+                readAccess(session)
+            }
+        }
+        return CloudSync(app, DatabaseProvider.getDatabase(app)).browse(copy)
+    }
+
+    private fun readAccess(session: JSONObject) = JSONObject(session, arrayOf(
+        "provider", "endpoint", "region", "bucket", "accessKey", "secretKey", "owner", "repo", "access"
+    ))
+
     internal suspend fun preview(item: CloudPending): Bitmap? {
         val session = saved ?: return null
-        val copy = JSONObject(session, arrayOf("provider", "endpoint", "region", "bucket", "accessKey",
-            "secretKey", "owner", "repo", "access"))
-        return CloudSync(app, DatabaseProvider.getDatabase(app)).preview(copy, item)
+        return CloudSync(app, DatabaseProvider.getDatabase(app)).preview(readAccess(session), item)
     }
 
     private suspend fun transfer(request: CloudRequest) {

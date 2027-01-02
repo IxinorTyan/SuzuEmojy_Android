@@ -10,6 +10,7 @@ import com.suzu.test.db.SuzuDatabase
 import com.suzu.test.resource.ResourceImportService
 import com.suzu.test.resource.delete.ResourceDeletion
 import com.suzu.test.resource.sync.CloudSync
+import com.suzu.test.resource.sync.CloudGallery
 import com.suzu.test.resource.sync.CloudAction
 import com.suzu.test.resource.sync.CloudDeleteException
 import com.suzu.test.resource.sync.CloudPending
@@ -93,6 +94,63 @@ class CloudSyncTest {
         assertTrue(massDeletion(100, 1800))
     }
 
+    @Test fun browseByVisibleKeysWithoutWritingToEitherGallery() = runBlocking {
+        val source = Phone("source")
+        val viewer = Phone("viewer")
+        val previous = System.getProperty("user.home")
+        System.setProperty("user.home", root.path)
+        try {
+            initOrigin()
+            val sync = CloudSync(viewer.context, viewer.db)
+            val remote = origin.toURI().toString()
+            assertTrue(sync.browseGit(remote, "synthetic").library.resources.isEmpty())
+            val red = source.seed(Color.RED, true)
+            source.dao.replaceKeywords(red, "云端")
+            source.add(Color.BLUE)
+            source.add(Color.GREEN)
+            source.sync()
+            viewer.add(Color.RED)
+            val localRows = viewer.dao.getAllResourcesOrderedList()
+            val local = localRows.single()
+            val view = sync.browseGit(remote, "synthetic")
+            val keys = view.library.resources.map { it.key }
+            assertEquals(source.dao.getAllResourcesOrderedList().map { it.syncKey }, keys)
+            assertEquals(listOf("云端"), view.library.resources.single { it.key == local.syncKey }.keywords)
+            assertEquals("收藏", view.library.categories.single().name)
+            assertFalse(File(viewer.context.cacheDir, "cloud-transfer").exists())
+            val requested = keys - local.syncKey
+            val batch = view.load(requested, 3)
+            assertEquals(requested.toSet(), batch.keys)
+            assertTrue(batch.values.all { it.width <= 3 })
+            val large = view.load(requested.take(1), 256)
+            assertEquals(6, large.values.single().width)
+            val hash = com.suzu.test.resource.PackageIcons.sha256(File(viewer.context.filesDir, "resources/${local.filename}").readBytes())
+            val onlyLocal = CloudGallery(viewer.context, viewer.db, view.library, mapOf(local.syncKey to "$hash.png")) { _, _ ->
+                error("Matched local image should not require a download")
+            }
+            assertEquals(Color.RED, onlyLocal.load(listOf(local.syncKey), 128).values.single().getPixel(0, 0))
+            assertEquals(localRows, viewer.dao.getAllResourcesOrderedList())
+            assertEquals(null, viewer.db.lanSyncStateDao().read("device"))
+            assertTrue(viewer.context.cacheDir.list().orEmpty().isEmpty())
+            assertTrue(viewer.context.noBackupFilesDir.list().orEmpty().isEmpty())
+        } finally {
+            source.db.close()
+            viewer.db.close()
+            if (previous == null) System.clearProperty("user.home") else System.setProperty("user.home", previous)
+            root.deleteRecursively()
+        }
+    }
+
+    private fun initOrigin() {
+        Git.init().setBare(true).setDirectory(origin).call().use { git ->
+            git.repository.config.apply {
+                setBoolean("uploadpack", null, "allowFilter", true)
+                setBoolean("uploadpack", null, "allowReachableSHA1InWant", true)
+                save()
+            }
+        }
+    }
+
     // Replace the Git head between snapshot and push without changing any object in its tree.
     private fun advanceHead() {
         Git.open(origin).use { git ->
@@ -122,13 +180,7 @@ class CloudSyncTest {
         val previous = System.getProperty("user.home")
         System.setProperty("user.home", root.path)
         try {
-            Git.init().setBare(true).setDirectory(origin).call().use { git ->
-                git.repository.config.apply {
-                    setBoolean("uploadpack", null, "allowFilter", true)
-                    setBoolean("uploadpack", null, "allowReachableSHA1InWant", true)
-                    save()
-                }
-            }
+            initOrigin()
             val red = a.seed(Color.RED, true)
             val blue = b.seed(Color.BLUE, false)
             assertTrue(runCatching { a.sync(CloudAction.AUTOMATIC) }.exceptionOrNull() is IOException)

@@ -39,6 +39,9 @@
                 <com.google.android.material.button.MaterialButton android:id="@+id/action"
                     android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp"
                     android:visibility="gone" />
+                <com.google.android.material.button.MaterialButton android:id="@+id/browse"
+                    style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
+                    android:text="查看云端图库" android:visibility="gone" />
                 <com.google.android.material.button.MaterialButton android:id="@+id/create"
                     style="@style/Widget.Suzu.OutlinedButton" android:layout_width="match_parent" android:layout_height="wrap_content"
                     android:text="先创建私有图库仓库" android:visibility="gone" />
