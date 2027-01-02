@@ -2,6 +2,7 @@ package com.suzu.test
 
 import android.graphics.Bitmap
 import android.view.View
+import com.bumptech.glide.load.resource.gif.GifDrawable
 import androidx.test.core.app.ActivityScenario
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import com.suzu.test.databinding.ActivityCloudGalleryBinding
@@ -18,6 +19,10 @@ import org.junit.runner.RunWith
 
 @RunWith(AndroidJUnit4::class)
 class CloudGalleryUiTest {
+    companion object {
+        const val ANIMATED = "R0lGODlhBgAFAIEAAMg8tAAAAAAAAAAAACH/C05FVFNDQVBFMi4wAwEAAAAh+QQACQAAACwAAAAABgAFAAAIDAABCBxIsKDBgwIDAgAh+QQBDwABACwAAAAABgAFAIEoZCgAAAAAAAAAAAAIDAABCBxIsKDBgwIDAgA7"
+    }
+
     @Test fun loadsOnlyVisibleRowsAndFiltersInCloudOrder() {
         val rows = List(500) { i ->
             SyncResource("image$i", listOf("Cat", "tag$i"), if (i % 2 == 0) listOf("g") else emptyList())
@@ -49,7 +54,7 @@ class CloudGalleryUiTest {
                         } finally {
                             running = false
                         }
-                    }) { keys, _ ->
+                    }, gif = { android.util.Base64.decode(ANIMATED, 0) }) { keys, _ ->
                     large.addAll(keys)
                     keys.associateWith { sample }
                 }
@@ -72,6 +77,19 @@ class CloudGalleryUiTest {
                 assertEquals("image0", requests.first().first())
                 assertTrue(ui.grid.findViewHolderForAdapterPosition(0)!!.itemView.findViewById<View>(R.id.tvBadge).isShown)
                 assertFalse(ui.grid.findViewHolderForAdapterPosition(1)!!.itemView.findViewById<View>(R.id.tvBadge).isShown)
+                ui.grid.findViewHolderForAdapterPosition(0)!!.itemView.performClick()
+            }
+            val frames = mutableSetOf<Int>()
+            await("GIF never advanced") {
+                val gif = ui.large.drawable as? GifDrawable
+                if (gif != null && gif.frameIndex >= 0) frames.add(gif.frameIndex)
+                frames.size > 1
+            }
+            screen.onActivity {
+                val gif = ui.large.drawable as GifDrawable
+                it.onBackPressedDispatcher.onBackPressed()
+                assertFalse(gif.isRunning)
+                assertNull(ui.large.drawable)
                 ui.grid.scrollToPosition(499)
             }
             await("Last row did not load") { "image499" in requests.flatten() }

@@ -28,6 +28,8 @@ import org.eclipse.jgit.lib.PersonIdent
 import org.eclipse.jgit.lib.RefUpdate
 import org.eclipse.jgit.revwalk.RevWalk
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -170,6 +172,17 @@ class CloudSyncTest {
             }
             assertTrue(shown.first() != "0")
             assertEquals((0..5).map { it.toString() }.toSet(), shown.toSet())
+            val gif = android.util.Base64.decode(CloudGalleryUiTest.ANIMATED, 0)
+            val filename = com.suzu.test.resource.PackageIcons.sha256(gif) + ".gif"
+            val id = ResourceImportService(source.context, source.db).import(gif).resourceId
+            val gifKey = source.dao.getById(id)!!.syncKey
+            fun preview(phone: Phone) = CloudGallery(phone.context, phone.db, view.library, mapOf(gifKey to filename)) { paths, write ->
+                assertSame(viewer, phone)
+                write(paths.single(), gif.inputStream())
+            }
+            for (phone in listOf(source, viewer)) {
+                assertArrayEquals(gif, preview(phone).gif(gifKey))
+            }
             assertEquals(localRows, viewer.dao.getAllResourcesOrderedList())
             assertEquals(null, viewer.db.lanSyncStateDao().read("device"))
             assertTrue(viewer.context.cacheDir.list().orEmpty().isEmpty())

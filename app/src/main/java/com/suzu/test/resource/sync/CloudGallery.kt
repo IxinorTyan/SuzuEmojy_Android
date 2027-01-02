@@ -76,7 +76,23 @@ internal class CloudGallery(
             }
         }
 
-    private suspend fun readThumbnail(input: InputStream, hash: String, size: Int): Bitmap? {
+    suspend fun gif(key: String): ByteArray = withContext(Dispatchers.IO) {
+        val file = local(listOf(key))[key]
+        if (file != null) return@withContext file.readBytes()
+        val name = files.getValue(key)
+        var data: ByteArray? = null
+        download(listOf(imagePath(name))) { _, input ->
+            data = readVerified(input, name.substringBefore('.')) { source ->
+                ByteArray(source.length().toInt()).also(source::readFully)
+            }
+        }
+        data ?: throw IOException("云端图片校验失败。")
+    }
+
+    private suspend fun readThumbnail(input: InputStream, hash: String, size: Int): Bitmap? =
+        readVerified(input, hash) { thumbnail(it.fd, size) }
+
+    private suspend fun <T> readVerified(input: InputStream, hash: String, read: (RandomAccessFile) -> T): T? {
         // Unlink immediately: the seekable descriptor survives both decode passes, never the process.
         val tmp = File.createTempFile("gallery-", null, context.cacheDir)
         return RandomAccessFile(tmp, "rw").use { file ->
@@ -92,7 +108,7 @@ internal class CloudGallery(
             }
             if (digest.digest().cloudHex() != hash) return null
             file.seek(0)
-            thumbnail(file.fd, size)
+            read(file)
         }
     }
 }

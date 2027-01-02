@@ -1,6 +1,7 @@
 package com.suzu.test.ui.cloud
 
 import android.graphics.Bitmap
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.util.LruCache
 import android.view.LayoutInflater
@@ -20,6 +21,8 @@ import androidx.lifecycle.repeatOnLifecycle
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.bumptech.glide.Glide
+import com.bumptech.glide.load.engine.DiskCacheStrategy
+import com.bumptech.glide.request.target.DrawableImageViewTarget
 import com.google.android.material.tabs.TabLayout
 import com.suzu.test.R
 import com.suzu.test.databinding.ActivityCloudGalleryBinding
@@ -67,7 +70,7 @@ class CloudGalleryFragment : Fragment(R.layout.activity_cloud_gallery) {
                     return@launch
                 }
                 val grid = CloudGalleryGrid(viewLifecycleOwner, ui, gallery.library, model,
-                    gallery::isGif, gallery::local, gallery::loadVisible, gallery::load)
+                    gallery::isGif, gallery::local, gallery::loadVisible, gallery::gif, gallery::load)
                 requireActivity().onBackPressedDispatcher.addCallback(viewLifecycleOwner, grid.detailBack)
             }
         }
@@ -84,6 +87,7 @@ internal class CloudGalleryGrid(
     private val isGif: (String) -> Boolean,
     private val local: suspend (List<String>) -> Map<String, File>,
     private val loadVisible: suspend (List<String>, Int, suspend (String, Bitmap) -> Unit) -> Unit,
+    private val gif: suspend (String) -> ByteArray,
     private val load: suspend (List<String>, Int) -> Map<String, Bitmap>
 ) : RecyclerView.Adapter<CloudGalleryGrid.Tile>() {
     internal class Tile(val view: ItemLibraryGridBinding) : RecyclerView.ViewHolder(view.root)
@@ -109,6 +113,7 @@ internal class CloudGalleryGrid(
             ui.error.isVisible = false
             ui.detail.isVisible = false
             ui.grid.visibility = View.VISIBLE
+            Glide.with(ui.large).clear(ui.large)
             ui.large.setImageDrawable(null)
             ui.search.isVisible = true
             ui.tabs.isVisible = true
@@ -221,6 +226,20 @@ internal class CloudGalleryGrid(
         try {
             if (detail != null) {
                 ui.progress.isVisible = true
+                if (isGif(detail)) {
+                    val data = gif(detail)
+                    if (model.enlarged != detail) return
+                    Glide.with(ui.large).asDrawable().load(data).fitCenter().override(960)
+                        .diskCacheStrategy(DiskCacheStrategy.NONE).skipMemoryCache(true)
+                        .placeholder(ui.large.drawable)
+                        .into(object : DrawableImageViewTarget(ui.large) {
+                            override fun onLoadFailed(errorDrawable: Drawable?) {
+                                super.onLoadFailed(errorDrawable)
+                                showError()
+                            }
+                        })
+                    return
+                }
                 val bitmap = load(listOf(detail), 960)[detail] ?: throw IOException()
                 ui.large.setImageBitmap(bitmap)
                 return
